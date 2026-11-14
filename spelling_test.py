@@ -1,29 +1,72 @@
 #!/usr/bin/env python3
 """
-NVDA-Friendly Spelling Test Program
-Designed for accessibility with screen readers
+NVDA-Friendly Spelling Test Program -- wxPython GUI version.
+
+This is now the main program. Run it with:
+    python3 spelling_test.py
+or, on Windows, double-click run_spelling_test.bat.
+
+Screen-reader design (NVDA first):
+- Only native wx controls: radio box, buttons, text controls, static text.
+  No custom-drawn controls, no image-only buttons, no colour-only feedback.
+- Every control has a visible label and an accessible name (SetName).
+- Controls are created in logical tab order: difficulty, Start Round,
+  word to spell, Hear Word Again, your spelling, Check Spelling,
+  Next Word, Help, Save Results, Quit, then the feedback area.
+- All feedback is plain text: correct / incorrect, attempts left,
+  word number, difficulty and score are all written out in words.
+  Colour is never used to mean anything.
+- Focus moves only to the next logical place: the spelling field at
+  the start of each word, and the Next Word button when a word is
+  finished. Focus is never stolen while you are typing, and the
+  program never auto-advances to the next word on its own.
+- Press Enter in the spelling field to check your spelling.
+- Hear Word Again moves focus to the word field so NVDA reads the
+  word again. One Tab from there returns to the spelling field.
+- Correct spellings are spelled out letter by letter in the feedback
+  area, and so are words you run out of attempts on, exactly as the
+  old command-line version did in text.
+
+The old command-line version is retired. It is kept for reference only
+in spelling_test_cli_legacy.py and is not run by anything in this repo.
 """
 
-import random
-import datetime
-import os
 import base64
+import datetime
 import io
-import wave
+import math
+import os
+import random
 import struct
-import threading
-import time
+import sys
 
-# Try to import pygame for sound, fallback to system beep if not available
+try:
+    import wx
+except ImportError:
+    print("Error: wxPython is not installed.", file=sys.stderr)
+    print("Install it with: pip install wxPython", file=sys.stderr)
+    print("Or run: pip install -r requirements.txt", file=sys.stderr)
+    sys.exit(1)
+
+# Try to import pygame for sound, fallback to system beep if not available.
+# The original CLI caught only ImportError; here a failed mixer init is
+# also caught, so a broken audio setup cannot stop the program starting.
 try:
     import pygame
     pygame.mixer.init(frequency=22050, size=-16, channels=2, buffer=512)
     SOUND_AVAILABLE = True
-except ImportError:
+except Exception:
     SOUND_AVAILABLE = False
-    print("Note: pygame not available. Using system beep for sound effects.")
+
 
 class SpellingTest:
+    """Word lists, sound generation, scoring and results saving.
+
+    This holds the same words, difficulty levels, round size, attempt
+    limit, sounds and results-file format as the original CLI version.
+    It does no input or output of its own; the GUI frame drives it.
+    """
+
     def __init__(self):
         # Easy Level - 2nd-4th Grade words (shorter, common words)
         self.easy_words = [
@@ -52,7 +95,7 @@ class SpellingTest:
             "house", "room", "door", "window", "bed", "table", "food", "water",
             "milk", "bread", "apple", "cake", "toy", "game", "friend", "party"
         ]
-        
+
         # Medium Level - 4th-7th Grade words (moderate difficulty)
         self.medium_words = [
             # Common but longer words
@@ -84,7 +127,7 @@ class SpellingTest:
             "maintenance", "necessary", "occasion", "privilege", "receive", "separate",
             "tomorrow", "until", "vacuum", "weather", "weird", "writing"
         ]
-        
+
         # Challenging Level - 7th Grade+ and advanced words
         self.challenging_words = [
             # Advanced vocabulary
@@ -127,65 +170,36 @@ class SpellingTest:
             "figurative", "hyperbole", "imagery", "juxtaposition", "metaphor",
             "onomatopoeia", "personification", "rhetoric", "symbolism", "vernacular"
         ]
-        
+
         self.current_round = 1
         self.round_words = []
         self.round_results = []
         self.session_results = []
+        # One entry per completed round, in order, so saved results can
+        # record the difficulty actually used. The CLI guessed this from
+        # the first word, which was unreliable because some words appear
+        # in more than one list.
+        self.round_difficulties = []
         self.words_per_round = 10
-        self.current_difficulty = None
-        
+        self.current_difficulty = "medium"
+
         # Difficulty level descriptions
         self.difficulty_info = {
-            'easy': 'Easy (2nd-4th Grade): Simple, common words with basic spelling patterns',
-            'medium': 'Medium (4th-7th Grade): Moderate difficulty with some tricky spellings',
-            'challenging': 'Challenging (7th Grade+): Advanced vocabulary and complex spellings'
+            "easy": "Easy (2nd-4th Grade): Simple, common words with basic spelling patterns",
+            "medium": "Medium (4th-7th Grade): Moderate difficulty with some tricky spellings",
+            "challenging": "Challenging (7th Grade+): Advanced vocabulary and complex spellings",
         }
-        
+
         # Generate sound effects as base64 encoded WAV data
         self.success_sound = self.generate_chime()
         self.failure_sound = self.generate_buzzer()
-    
-    def select_difficulty(self):
-        """Let user choose difficulty level for the round"""
-        self.announce("=== DIFFICULTY SELECTION ===")
-        self.announce("Choose your difficulty level:")
-        self.announce("")
-        
-        for level, description in self.difficulty_info.items():
-            self.announce(f"{level.upper()}: {description}")
-        
-        self.announce("")
-        
-        while True:
-            choice = input("Enter difficulty (easy/medium/challenging): ").strip().lower()
-            
-            if choice in ['easy', 'e']:
-                self.current_difficulty = 'easy'
-                self.announce(f"Selected: {self.difficulty_info['easy']}")
-                break
-            elif choice in ['medium', 'med', 'm']:
-                self.current_difficulty = 'medium'
-                self.announce(f"Selected: {self.difficulty_info['medium']}")
-                break
-            elif choice in ['challenging', 'challenge', 'hard', 'c', 'h']:
-                self.current_difficulty = 'challenging'
-                self.announce(f"Selected: {self.difficulty_info['challenging']}")
-                break
-            elif choice == 'quit':
-                return False
-            else:
-                self.announce("Please enter 'easy', 'medium', or 'challenging' (or 'quit' to exit)")
-        
-        return True
-    
+
     def generate_chime(self):
-        """Generate a pleasant chime sound as base64 encoded WAV"""
+        """Generate a pleasant chime sound as base64 encoded WAV."""
         sample_rate = 22050
         duration = 0.5
         frequency = 523.25  # C5 note
-        
-        # Generate sine wave
+
         samples = []
         for i in range(int(sample_rate * duration)):
             t = float(i) / sample_rate
@@ -197,16 +211,15 @@ class SpellingTest:
                 0.2 * math.sin(2 * math.pi * frequency * 3 * t)
             ))
             samples.append(sample)
-        
+
         return self.samples_to_base64_wav(samples, sample_rate)
-    
+
     def generate_buzzer(self):
-        """Generate a buzzer sound as base64 encoded WAV"""
+        """Generate a buzzer sound as base64 encoded WAV."""
         sample_rate = 22050
         duration = 0.3
         frequency = 200  # Low frequency for buzzer
-        
-        # Generate square wave for harsh buzzer sound
+
         samples = []
         for i in range(int(sample_rate * duration)):
             t = float(i) / sample_rate
@@ -215,325 +228,625 @@ class SpellingTest:
                 1 if (t * frequency) % 1 < 0.5 else -1
             ))
             samples.append(sample)
-        
+
         return self.samples_to_base64_wav(samples, sample_rate)
-    
+
     def samples_to_base64_wav(self, samples, sample_rate):
-        """Convert audio samples to base64 encoded WAV data"""
-        import math
-        
+        """Convert audio samples to base64 encoded WAV data."""
         # Create WAV file in memory
         buffer = io.BytesIO()
-        
+
         # WAV header
-        buffer.write(b'RIFF')
-        buffer.write(struct.pack('<I', 36 + len(samples) * 2))
-        buffer.write(b'WAVE')
-        buffer.write(b'fmt ')
-        buffer.write(struct.pack('<I', 16))  # PCM format chunk size
-        buffer.write(struct.pack('<H', 1))   # PCM format
-        buffer.write(struct.pack('<H', 1))   # Mono
-        buffer.write(struct.pack('<I', sample_rate))
-        buffer.write(struct.pack('<I', sample_rate * 2))  # Byte rate
-        buffer.write(struct.pack('<H', 2))   # Block align
-        buffer.write(struct.pack('<H', 16))  # Bits per sample
-        buffer.write(b'data')
-        buffer.write(struct.pack('<I', len(samples) * 2))
-        
+        buffer.write(b"RIFF")
+        buffer.write(struct.pack("<I", 36 + len(samples) * 2))
+        buffer.write(b"WAVE")
+        buffer.write(b"fmt ")
+        buffer.write(struct.pack("<I", 16))  # PCM format chunk size
+        buffer.write(struct.pack("<H", 1))   # PCM format
+        buffer.write(struct.pack("<H", 1))   # Mono
+        buffer.write(struct.pack("<I", sample_rate))
+        buffer.write(struct.pack("<I", sample_rate * 2))  # Byte rate
+        buffer.write(struct.pack("<H", 2))   # Block align
+        buffer.write(struct.pack("<H", 16))  # Bits per sample
+        buffer.write(b"data")
+        buffer.write(struct.pack("<I", len(samples) * 2))
+
         # Audio data
         for sample in samples:
-            buffer.write(struct.pack('<h', sample))
-        
+            buffer.write(struct.pack("<h", sample))
+
         # Convert to base64
         buffer.seek(0)
         wav_data = buffer.read()
-        return base64.b64encode(wav_data).decode('ascii')
-    
+        return base64.b64encode(wav_data).decode("ascii")
+
     def play_sound(self, sound_data):
-        """Play sound from base64 encoded WAV data"""
+        """Play sound from base64 encoded WAV data, or beep as fallback."""
         if not SOUND_AVAILABLE:
-            # Fallback to system beep
-            print("\a")  # ASCII bell character
+            # Fallback to system beep. Sound is only ever extra feedback;
+            # the same result is always written as text as well.
+            wx.Bell()
             return
-        
+
         try:
-            # Decode base64 and create sound
             wav_data = base64.b64decode(sound_data)
             sound_buffer = io.BytesIO(wav_data)
             sound = pygame.mixer.Sound(sound_buffer)
             sound.play()
-        except Exception as e:
-            print(f"Sound playback error: {e}")
-            print("\a")  # Fallback to system beep
-    
-    def announce(self, message):
-        """Print message in NVDA-friendly format"""
-        print(message)
-        print()  # Extra line break for better screen reader flow
-    
+        except Exception:
+            wx.Bell()
+
     def get_round_words(self):
-        """Select random words for the current round based on difficulty"""
-        if self.current_difficulty == 'easy':
+        """Select random words for the current round based on difficulty."""
+        if self.current_difficulty == "easy":
             word_list = self.easy_words
-        elif self.current_difficulty == 'medium':
+        elif self.current_difficulty == "medium":
             word_list = self.medium_words
-        elif self.current_difficulty == 'challenging':
+        elif self.current_difficulty == "challenging":
             word_list = self.challenging_words
         else:
             # Default to medium if no difficulty set
             word_list = self.medium_words
-            self.current_difficulty = 'medium'
-        
-        # Make sure we have enough words for the round
-        if len(word_list) < self.words_per_round:
-            self.announce(f"Warning: Only {len(word_list)} words available for {self.current_difficulty} difficulty.")
-            self.words_per_round = len(word_list)
-        
-        self.round_words = random.sample(word_list, min(self.words_per_round, len(word_list)))
+            self.current_difficulty = "medium"
+
+        self.round_words = random.sample(
+            word_list, min(self.words_per_round, len(word_list))
+        )
         self.round_results = []
-    
-    def spell_out_word(self, word):
-        """Return a word with spaces between each letter for screen reader clarity"""
-        return ' '.join(word.upper())
-    
-    def test_word(self, word):
-        """Test a single word with up to 3 attempts"""
-        self.announce(f"Word {len(self.round_results) + 1} of {self.words_per_round}")
-        self.announce(f"Please spell the word: {word}")
-        
-        attempts = 0
-        max_attempts = 3
-        
-        while attempts < max_attempts:
-            attempts += 1
-            
-            if attempts == 1:
-                prompt = "Your spelling: "
-            else:
-                prompt = f"Attempt {attempts} of {max_attempts}. Your spelling: "
-            
-            user_spelling = input(prompt).strip().lower()
-            
-            if user_spelling.lower() == word.lower():
-                self.announce("Correct! Well done!")
-                self.play_sound(self.success_sound)
-                result = {
-                    'word': word,
-                    'user_spelling': user_spelling,
-                    'correct': True,
-                    'attempts': attempts
-                }
-                self.round_results.append(result)
-                return True
-            else:
-                if attempts < max_attempts:
-                    self.announce(f"Incorrect. You have {max_attempts - attempts} attempt(s) remaining.")
-                    self.play_sound(self.failure_sound)
-                else:
-                    self.announce("Sorry, you're out of attempts.")
-                    self.announce(f"The correct spelling is: {word}")
-                    self.announce(f"Letter by letter: {self.spell_out_word(word)}")
-                    self.play_sound(self.failure_sound)
-                    result = {
-                        'word': word,
-                        'user_spelling': user_spelling,
-                        'correct': False,
-                        'attempts': attempts
-                    }
-                    self.round_results.append(result)
-                    return False
-        
-        return False
-    
-    def run_round(self):
-        """Run a complete round of spelling tests"""
-        self.announce(f"=== ROUND {self.current_round} ===")
-        
-        # Select difficulty for this round
-        if not self.select_difficulty():
-            return False  # User chose to quit
-        
-        self.announce("")
-        self.announce(f"You will be tested on {self.words_per_round} {self.current_difficulty} words.")
-        self.announce("Type 'quit' at any time to exit the program.")
-        self.announce("Press Enter to continue...")
-        
-        response = input().strip().lower()
-        if response == 'quit':
-            return False
-        
-        self.get_round_words()
-        
-        for word in self.round_words:
-            self.test_word(word)
-            self.announce("---")
-        
-        # Calculate round score
-        correct_count = sum(1 for result in self.round_results if result['correct'])
-        
-        self.announce(f"=== ROUND {self.current_round} COMPLETE ===")
-        self.announce(f"Difficulty: {self.current_difficulty.upper()}")
-        self.announce(f"You got {correct_count} out of {self.words_per_round} words correct!")
-        self.announce(f"Score: {correct_count}/{self.words_per_round} ({(correct_count/self.words_per_round)*100:.1f}%)")
-        
-        # Add round results to session results
-        self.session_results.extend(self.round_results)
-        
-        return True
-    
+
+    @staticmethod
+    def spell_out_word(word):
+        """Return a word with spaces between each letter, for clarity."""
+        return " ".join(word.upper())
+
     def save_results(self):
-        """Save test results to a text file"""
+        """Save test results to a timestamped text file.
+
+        Same file name and layout as the CLI version, except the
+        difficulty recorded for each round is the one actually used,
+        instead of being guessed from the first word in the round.
+        Returns the file path, or None if saving failed.
+        """
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"spelling_test_results_{timestamp}.txt"
-        filepath = os.path.join(os.path.dirname(__file__), filename)
-        
+        filepath = os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+
         try:
-            with open(filepath, 'w', encoding='utf-8') as f:
+            with open(filepath, "w", encoding="utf-8") as f:
                 f.write("SPELLING TEST RESULTS\n")
                 f.write("=" * 50 + "\n")
                 f.write(f"Date: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
                 f.write(f"Total Rounds: {self.current_round}\n")
                 f.write(f"Total Words Tested: {len(self.session_results)}\n")
-                
-                correct_total = sum(1 for result in self.session_results if result['correct'])
-                f.write(f"Total Correct: {correct_total}\n")
-                f.write(f"Overall Score: {correct_total}/{len(self.session_results)} ({(correct_total/len(self.session_results))*100:.1f}%)\n\n")
-                
+
+                correct_total = sum(
+                    1 for result in self.session_results if result["correct"]
+                )
+                if self.session_results:
+                    f.write(f"Total Correct: {correct_total}\n")
+                    f.write(
+                        f"Overall Score: {correct_total}/{len(self.session_results)} "
+                        f"({(correct_total / len(self.session_results)) * 100:.1f}%)\n\n"
+                    )
+                else:
+                    f.write("Total Correct: 0\n")
+                    f.write("Overall Score: 0/0\n\n")
+
                 # Group results by round
                 round_num = 1
                 for i in range(0, len(self.session_results), self.words_per_round):
-                    round_results = self.session_results[i:i+self.words_per_round]
-                    round_correct = sum(1 for result in round_results if result['correct'])
-                    
-                    # Try to determine difficulty from the round (this is approximate)
-                    difficulty = "Unknown"
-                    if round_results:
-                        first_word = round_results[0]['word']
-                        if first_word in self.easy_words:
-                            difficulty = "Easy"
-                        elif first_word in self.medium_words:
-                            difficulty = "Medium"
-                        elif first_word in self.challenging_words:
-                            difficulty = "Challenging"
-                    
+                    round_results = self.session_results[
+                        i:i + self.words_per_round
+                    ]
+                    round_correct = sum(
+                        1 for result in round_results if result["correct"]
+                    )
+
+                    if round_num - 1 < len(self.round_difficulties):
+                        difficulty = self.round_difficulties[round_num - 1].capitalize()
+                    else:
+                        difficulty = "Unknown"
+
                     f.write(f"ROUND {round_num} - {difficulty} Difficulty\n")
                     f.write("-" * 30 + "\n")
-                    f.write(f"Score: {round_correct}/{len(round_results)} ({(round_correct/len(round_results))*100:.1f}%)\n\n")
-                    
+                    if round_results:
+                        f.write(
+                            f"Score: {round_correct}/{len(round_results)} "
+                            f"({(round_correct / len(round_results)) * 100:.1f}%)\n\n"
+                        )
+
                     for j, result in enumerate(round_results, 1):
-                        status = "CORRECT" if result['correct'] else "INCORRECT"
+                        status = "CORRECT" if result["correct"] else "INCORRECT"
                         f.write(f"{j:2d}. Word: {result['word']}\n")
                         f.write(f"    Your spelling: {result['user_spelling']}\n")
                         f.write(f"    Result: {status}\n")
                         f.write(f"    Attempts used: {result['attempts']}\n\n")
-                    
+
                     round_num += 1
-            
-            self.announce(f"Results saved to: {filename}")
+
             return filepath
-        
-        except Exception as e:
-            self.announce(f"Error saving results: {e}")
+
+        except Exception:
             return None
-    
-    def show_help(self):
-        """Display help information"""
-        help_text = """
-SPELLING TEST PROGRAM HELP
-=========================
+
+
+HELP_TEXT = """SPELLING TEST PROGRAM HELP
 
 How to use:
-- Choose your difficulty level for each round
-- Listen to each word announcement
-- Type your spelling and press Enter
-- You have up to 3 attempts per word
-- Complete 10 words per round
-- Results are automatically saved
+- Choose your difficulty level, then press Start Round.
+- The word to spell is shown in the "Word to spell" box. Press
+  Hear Word Again to have your screen reader read it again.
+- Type your spelling in the "Your spelling" box and press Enter,
+  or press Check Spelling.
+- You have up to 3 attempts per word.
+- Complete 10 words per round.
+- After a word is finished, press Next Word.
+- After a round, choose a difficulty again and press Start Round
+  for the next round, or press Save Results or Quit to save.
 
 Difficulty Levels:
-- EASY: 2nd-4th Grade words (simple, common words)
-- MEDIUM: 4th-7th Grade words (moderate difficulty)
-- CHALLENGING: 7th Grade+ words (advanced vocabulary)
-
-Commands:
-- Type your spelling normally
-- Type 'quit' to exit the program
-- Type 'help' to see this help again
-- Type 'start' to begin a new round
-
-Difficulty Selection:
-- Type 'easy', 'medium', or 'challenging'
-- You can choose different difficulties for each round
-- This lets you practice at your comfort level or challenge yourself
+- Easy: 2nd-4th Grade words (simple, common words)
+- Medium: 4th-7th Grade words (moderate difficulty)
+- Challenging: 7th Grade+ words (advanced vocabulary)
 
 Sounds:
-- Chime sound = Correct spelling
-- Buzzer sound = Incorrect spelling
+- Chime sound means correct spelling.
+- Buzzer sound means incorrect spelling.
+- Sound is only extra feedback. The result is always written as
+  text in the feedback area as well. If pygame is not installed,
+  the program uses the system beep instead.
 
-The program is designed to work perfectly with NVDA and other screen readers.
-All important information is announced clearly.
+Keyboard:
+- Tab and Shift+Tab move between controls in order.
+- Enter in the spelling box checks your spelling.
+- All buttons can be reached and pressed from the keyboard.
+- No mouse is needed.
 
-Tips:
-- Start with 'easy' if you're unsure of your level
-- Try 'medium' for typical school-level practice
-- Use 'challenging' to prepare for advanced tests or competitions
-        """
-        self.announce(help_text)
-    
-    def run(self):
-        """Main program loop"""
-        self.announce("Welcome to the NVDA-Friendly Spelling Test Program!")
-        self.announce("This program will test your spelling with words of varying difficulty.")
-        self.announce("Type 'help' for instructions or 'quit' to exit.")
-        self.announce("")
-        
-        while True:
-            self.announce(f"Ready to start Round {self.current_round}?")
-            self.announce("Commands: 'start' to begin, 'help' for help, 'quit' to exit")
-            
-            command = input("Enter command: ").strip().lower()
-            
-            if command == 'quit':
-                if self.session_results:
-                    self.announce("Saving your results...")
-                    self.save_results()
-                self.announce("Thank you for using the Spelling Test Program!")
-                break
-            elif command == 'help':
-                self.show_help()
-            elif command == 'start' or command == '':
-                if self.run_round():
-                    self.current_round += 1
-                    self.announce("Would you like to continue to the next round?")
-                    continue_response = input("Continue? (y/n): ").strip().lower()
-                    if continue_response not in ['y', 'yes', '']:
-                        if self.session_results:
-                            self.announce("Saving your results...")
-                            self.save_results()
-                        self.announce("Thank you for using the Spelling Test Program!")
-                        break
-                else:
-                    # User quit during round
-                    if self.session_results:
-                        self.announce("Saving your results...")
-                        self.save_results()
-                    self.announce("Thank you for using the Spelling Test Program!")
-                    break
+The program is designed to work with NVDA and other screen readers.
+All important information is announced as text.
+"""
+
+
+class SpellingTestFrame(wx.Frame):
+    """The single main window. One window, one flow, no pop-up panels."""
+
+    def __init__(self):
+        super().__init__(
+            parent=None,
+            title="Spelling Test Program - NVDA Friendly",
+            size=(640, 620),
+        )
+        self.SetName("Spelling Test Program window")
+
+        self.test = SpellingTest()
+        self.current_word_index = 0
+        self.current_word = ""
+        self.attempts_used = 0
+        self.max_attempts = 3
+        self.round_active = False
+        self.word_finished = False
+
+        panel = wx.Panel(self)
+        panel.SetName("Spelling Test main panel")
+        sizer = wx.BoxSizer(wx.VERTICAL)
+
+        # --- Welcome / instructions (plain text, read by NVDA) ---
+        intro = wx.StaticText(
+            panel,
+            label="Welcome to the NVDA-Friendly Spelling Test Program. "
+                  "Choose a difficulty, press Start Round, then spell "
+                  "each word. You have 3 attempts per word, 10 words per round.",
+        )
+        intro.Wrap(600)
+        intro.SetName("Welcome message")
+        sizer.Add(intro, 0, wx.ALL | wx.EXPAND, 8)
+
+        # --- Difficulty: native radio box, in tab order first ---
+        self.difficulty_box = wx.RadioBox(
+            panel,
+            label="Difficulty level",
+            choices=[
+                "Easy - 2nd to 4th grade",
+                "Medium - 4th to 7th grade",
+                "Challenging - 7th grade and above",
+            ],
+            majorDimension=1,
+            style=wx.RA_SPECIFY_ROWS,
+        )
+        self.difficulty_box.SetName("Difficulty level")
+        # Medium matches the CLI default when no difficulty was set.
+        self.difficulty_box.SetSelection(1)
+        self.difficulty_box.Bind(wx.EVT_RADIOBOX, self.on_difficulty_changed)
+        sizer.Add(self.difficulty_box, 0, wx.ALL | wx.EXPAND, 8)
+
+        self.difficulty_text = wx.StaticText(panel, label="")
+        self.difficulty_text.SetName("Difficulty description")
+        self.update_difficulty_text()
+        sizer.Add(self.difficulty_text, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        # --- Start Round ---
+        self.start_button = wx.Button(panel, label="&Start Round")
+        self.start_button.SetName("Start Round")
+        self.start_button.SetToolTip(
+            "Start a new round of 10 words at the chosen difficulty."
+        )
+        self.start_button.Bind(wx.EVT_BUTTON, self.on_start_round)
+        sizer.Add(self.start_button, 0, wx.ALL, 8)
+
+        # --- Progress / score: plain text only, never colour alone ---
+        self.status_label = wx.StaticText(
+            panel, label="No round started yet. Score: 0 correct out of 0 words."
+        )
+        self.status_label.SetName("Round progress and score")
+        sizer.Add(self.status_label, 0, wx.ALL, 8)
+
+        # --- Word to spell (read-only text, so NVDA can read it) ---
+        word_label = wx.StaticText(panel, label="Word to spell:")
+        word_label.SetName("Word to spell label")
+        sizer.Add(word_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.word_ctrl = wx.TextCtrl(
+            panel, style=wx.TE_READONLY
+        )
+        self.word_ctrl.SetName("Word to spell")
+        self.word_ctrl.SetValue("")
+        sizer.Add(self.word_ctrl, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
+
+        self.hear_button = wx.Button(panel, label="&Hear Word Again")
+        self.hear_button.SetName("Hear Word Again")
+        self.hear_button.SetToolTip(
+            "Move focus to the word so your screen reader reads it again. "
+            "Press Tab once to return to the spelling box."
+        )
+        self.hear_button.Bind(wx.EVT_BUTTON, self.on_hear_word)
+        sizer.Add(self.hear_button, 0, wx.ALL, 8)
+        self.hear_button.Disable()
+
+        # --- Your spelling ---
+        spelling_label = wx.StaticText(panel, label="Your spelling:")
+        spelling_label.SetName("Your spelling label")
+        sizer.Add(spelling_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.spelling_ctrl = wx.TextCtrl(
+            panel, style=wx.TE_PROCESS_ENTER
+        )
+        self.spelling_ctrl.SetName("Your spelling")
+        self.spelling_ctrl.Bind(wx.EVT_TEXT_ENTER, self.on_check_spelling)
+        sizer.Add(self.spelling_ctrl, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM | wx.EXPAND, 8)
+        self.spelling_ctrl.Disable()
+
+        # --- Check / Next ---
+        self.check_button = wx.Button(panel, label="&Check Spelling")
+        self.check_button.SetName("Check Spelling")
+        self.check_button.SetToolTip(
+            "Check the spelling you typed. You can also press Enter."
+        )
+        self.check_button.Bind(wx.EVT_BUTTON, self.on_check_spelling)
+        # No SetDefault() here on purpose: Enter is handled only by
+        # TE_PROCESS_ENTER on the spelling field, so one Enter press
+        # can never check the same spelling twice.
+        sizer.Add(self.check_button, 0, wx.ALL, 8)
+        self.check_button.Disable()
+
+        self.next_button = wx.Button(panel, label="&Next Word")
+        self.next_button.SetName("Next Word")
+        self.next_button.SetToolTip(
+            "Go to the next word. The program never moves on by itself."
+        )
+        self.next_button.Bind(wx.EVT_BUTTON, self.on_next_word)
+        sizer.Add(self.next_button, 0, wx.ALL, 8)
+        self.next_button.Disable()
+
+        # --- Help / Save / Quit ---
+        self.help_button = wx.Button(panel, label="&Help")
+        self.help_button.SetName("Help")
+        self.help_button.Bind(wx.EVT_BUTTON, self.on_help)
+        sizer.Add(self.help_button, 0, wx.ALL, 8)
+
+        self.save_button = wx.Button(panel, label="&Save Results")
+        self.save_button.SetName("Save Results")
+        self.save_button.SetToolTip(
+            "Save your results so far to a timestamped text file."
+        )
+        self.save_button.Bind(wx.EVT_BUTTON, self.on_save_results)
+        sizer.Add(self.save_button, 0, wx.ALL, 8)
+        self.save_button.Disable()
+
+        self.quit_button = wx.Button(panel, label="&Quit")
+        self.quit_button.SetName("Quit")
+        self.quit_button.SetToolTip(
+            "Save your results if you have any, then close the program."
+        )
+        self.quit_button.Bind(wx.EVT_BUTTON, self.on_quit)
+        sizer.Add(self.quit_button, 0, wx.ALL, 8)
+
+        # --- Feedback: focusable, read-only, plain text ---
+        feedback_label = wx.StaticText(panel, label="Feedback and results:")
+        feedback_label.SetName("Feedback and results label")
+        sizer.Add(feedback_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.feedback_ctrl = wx.TextCtrl(
+            panel,
+            style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_WORDWRAP,
+        )
+        self.feedback_ctrl.SetName("Feedback and results")
+        self.feedback_ctrl.SetValue(
+            "No round started yet. Choose a difficulty and press Start Round."
+        )
+        sizer.Add(self.feedback_ctrl, 1, wx.ALL | wx.EXPAND, 8)
+
+        panel.SetSizer(sizer)
+        self.Centre()
+        self.set_feedback(
+            "Welcome to the NVDA-Friendly Spelling Test Program.\n"
+            "Choose a difficulty and press Start Round."
+        )
+        self.update_status_label()
+
+    # ---------- helpers ----------
+
+    def difficulty_key(self):
+        return ["easy", "medium", "challenging"][
+            self.difficulty_box.GetSelection()
+        ]
+
+    def update_difficulty_text(self):
+        key = self.difficulty_key()
+        self.difficulty_text.SetLabel(self.test.difficulty_info[key])
+
+    def on_difficulty_changed(self, event):
+        self.update_difficulty_text()
+        event.Skip()
+
+    def set_feedback(self, message):
+        """Replace the feedback text. Plain text only, no colour."""
+        self.feedback_ctrl.SetValue(message)
+
+    def append_feedback(self, message):
+        current = self.feedback_ctrl.GetValue()
+        if current:
+            self.feedback_ctrl.SetValue(current + "\n\n" + message)
+        else:
+            self.feedback_ctrl.SetValue(message)
+
+    def update_status_label(self):
+        total = len(self.test.session_results) + len(self.test.round_results)
+        # Count correct so far in this session, including the round in progress.
+        correct = sum(
+            1 for r in self.test.session_results if r["correct"]
+        ) + sum(1 for r in self.test.round_results if r["correct"])
+        if self.round_active:
+            word_no = self.current_word_index + 1
+            text = (
+                f"Round {self.test.current_round}. "
+                f"Difficulty: {self.test.current_difficulty}. "
+                f"Word {word_no} of {self.test.words_per_round}. "
+                f"Attempts used for this word: {self.attempts_used} of {self.max_attempts}. "
+                f"Score so far: {correct} correct out of {total} words."
+            )
+        else:
+            text = (
+                f"No round in progress. "
+                f"Score so far: {correct} correct out of {total} words."
+            )
+        self.status_label.SetLabel(text)
+
+    # ---------- round flow ----------
+
+    def on_start_round(self, event):
+        self.test.current_difficulty = self.difficulty_key()
+        self.test.get_round_words()
+        self.round_active = True
+        self.word_finished = False
+        self.current_word_index = 0
+        self.save_button.Disable()
+
+        self.difficulty_box.Disable()
+        self.start_button.Disable()
+        self.hear_button.Enable()
+        self.spelling_ctrl.Enable()
+        self.check_button.Enable()
+        self.next_button.Disable()
+
+        self.set_feedback(
+            f"Round {self.test.current_round} started.\n"
+            f"Difficulty: {self.test.difficulty_info[self.test.current_difficulty]}\n"
+            f"You will be tested on {self.test.words_per_round} words. "
+            f"You have {self.max_attempts} attempts per word."
+        )
+        self.present_word()
+
+    def present_word(self):
+        self.current_word = self.test.round_words[self.current_word_index]
+        self.attempts_used = 0
+        self.word_finished = False
+        self.word_ctrl.SetValue(self.current_word)
+        self.spelling_ctrl.SetValue("")
+        self.check_button.Enable()
+        self.next_button.Disable()
+        self.update_status_label()
+        self.append_feedback(
+            f"Word {self.current_word_index + 1} of {self.test.words_per_round}. "
+            f"Difficulty: {self.test.current_difficulty}. "
+            f"Type your spelling and press Enter."
+        )
+        # Sensible focus only: the spelling field, ready to type.
+        self.spelling_ctrl.SetFocus()
+
+    def on_hear_word(self, event):
+        # Move focus to the word field so NVDA reads it again.
+        # Tab once from there returns to the spelling field.
+        if self.current_word:
+            self.word_ctrl.SetFocus()
+            self.word_ctrl.SelectAll()
+
+    def on_check_spelling(self, event):
+        if not self.round_active or self.word_finished:
+            return
+        user_spelling = self.spelling_ctrl.GetValue().strip().lower()
+        if not user_spelling:
+            self.set_feedback(
+                "Please type your spelling first, then press Enter "
+                "or press Check Spelling."
+            )
+            self.spelling_ctrl.SetFocus()
+            return
+
+        self.attempts_used += 1
+        word = self.current_word
+
+        if user_spelling == word.lower():
+            self.test.play_sound(self.test.success_sound)
+            result = {
+                "word": word,
+                "user_spelling": user_spelling,
+                "correct": True,
+                "attempts": self.attempts_used,
+            }
+            self.test.round_results.append(result)
+            self.word_finished = True
+            self.check_button.Disable()
+            self.next_button.Enable()
+            self.append_feedback(
+                f"Correct! Well done! The word was: {word}\n"
+                f"Letter by letter: {self.test.spell_out_word(word)}"
+            )
+            self.update_status_label()
+            # Next logical place: Next Word.
+            self.next_button.SetFocus()
+            return
+
+        # Incorrect spelling.
+        self.test.play_sound(self.test.failure_sound)
+        if self.attempts_used < self.max_attempts:
+            remaining = self.max_attempts - self.attempts_used
+            self.append_feedback(
+                f"Incorrect. You have {remaining} attempt(s) remaining. "
+                f"Try again."
+            )
+            self.update_status_label()
+            # Stay in the spelling field, with the old spelling selected
+            # so it can be typed over straight away.
+            self.spelling_ctrl.SelectAll()
+            self.spelling_ctrl.SetFocus()
+        else:
+            result = {
+                "word": word,
+                "user_spelling": user_spelling,
+                "correct": False,
+                "attempts": self.attempts_used,
+            }
+            self.test.round_results.append(result)
+            self.word_finished = True
+            self.check_button.Disable()
+            self.next_button.Enable()
+            self.append_feedback(
+                "Sorry, you are out of attempts.\n"
+                f"The correct spelling is: {word}\n"
+                f"Letter by letter: {self.test.spell_out_word(word)}"
+            )
+            self.update_status_label()
+            self.next_button.SetFocus()
+
+    def on_next_word(self, event):
+        if not self.round_active:
+            return
+        self.current_word_index += 1
+        if self.current_word_index < len(self.test.round_words):
+            self.present_word()
+        else:
+            self.finish_round()
+
+    def finish_round(self):
+        correct_count = sum(
+            1 for result in self.test.round_results if result["correct"]
+        )
+        total = len(self.test.round_results)
+        percent = (correct_count / total * 100) if total else 0.0
+        self.test.session_results.extend(self.test.round_results)
+        self.test.round_difficulties.append(self.test.current_difficulty)
+        self.test.round_results = []
+        self.round_active = False
+
+        self.append_feedback(
+            f"Round {self.test.current_round} complete.\n"
+            f"Difficulty: {self.test.current_difficulty}\n"
+            f"You got {correct_count} out of {total} words correct. "
+            f"Score: {correct_count}/{total} ({percent:.1f} percent)."
+        )
+        self.test.current_round += 1
+        self.word_ctrl.SetValue("")
+        self.spelling_ctrl.SetValue("")
+        self.spelling_ctrl.Disable()
+        self.check_button.Disable()
+        self.next_button.Disable()
+        self.hear_button.Disable()
+        self.difficulty_box.Enable()
+        self.start_button.Enable()
+        self.save_button.Enable()
+        self.update_status_label()
+        # Next logical place: choose the next round's difficulty,
+        # or press Start Round again.
+        self.start_button.SetFocus()
+
+    # ---------- help / save / quit ----------
+
+    def on_help(self, event):
+        # Help is written into the feedback area (no modal pop-up to
+        # trap focus). Tab to the feedback area to read it in full.
+        self.set_feedback(HELP_TEXT)
+
+    def on_save_results(self, event):
+        if not self.test.session_results and not self.test.round_results:
+            self.set_feedback("There are no results to save yet.")
+            return
+        # If a round is in progress, include its words so far as well.
+        saved_session = list(self.test.session_results)
+        saved_rounds = list(self.test.round_difficulties)
+        if self.test.round_results:
+            self.test.session_results.extend(self.test.round_results)
+            self.test.round_difficulties.append(self.test.current_difficulty)
+        filepath = self.test.save_results()
+        # Restore the in-memory lists exactly as they were, so saving
+        # mid-round does not double-count the round later.
+        self.test.session_results = saved_session
+        self.test.round_difficulties = saved_rounds
+        if filepath:
+            self.set_feedback(f"Results saved to: {os.path.basename(filepath)}")
+        else:
+            self.set_feedback(
+                "Error saving results. Check that you can write to the "
+                "program folder, then try Save Results again."
+            )
+
+    def on_quit(self, event):
+        if self.test.round_results:
+            self.test.session_results.extend(self.test.round_results)
+            self.test.round_difficulties.append(self.test.current_difficulty)
+            self.test.round_results = []
+        if self.test.session_results:
+            filepath = self.test.save_results()
+            if filepath:
+                wx.MessageBox(
+                    f"Results saved to:\n{os.path.basename(filepath)}\n\n"
+                    "Thank you for using the Spelling Test Program!",
+                    "Results saved",
+                    wx.OK | wx.ICON_INFORMATION,
+                )
             else:
-                self.announce("Unknown command. Type 'help' for instructions.")
+                wx.MessageBox(
+                    "Results could not be saved. Check that you can write "
+                    "to the program folder.\n\n"
+                    "Thank you for using the Spelling Test Program!",
+                    "Results not saved",
+                    wx.OK | wx.ICON_INFORMATION,
+                )
+        self.Close(True)
 
-# Add math import for sound generation
-import math
+
+def main():
+    app = wx.App(False)
+    frame = SpellingTestFrame()
+    frame.Show(True)
+    app.MainLoop()
+
 
 if __name__ == "__main__":
-    # Change to the program directory
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    
-    try:
-        game = SpellingTest()
-        game.run()
-    except KeyboardInterrupt:
-        print("\n\nProgram interrupted by user.")
-    except Exception as e:
-        print(f"\nAn error occurred: {e}")
-        print("Please check that all dependencies are installed.")
+    main()

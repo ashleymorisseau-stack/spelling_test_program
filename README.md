@@ -2,14 +2,17 @@
 
 An accessible spelling test program designed specifically for screen reader users, particularly NVDA. The program features adaptive difficulty levels and tests spelling skills with words ranging from 2nd grade to advanced vocabulary.
 
+**The program is now a wxPython window, not a command-line program.** Run `spelling_test.py` and a window opens. The old command-line version is retired and is kept only in `spelling_test_cli_legacy.py` for reference. It is not run by anything in this repo.
+
 ## Features
 
 ### ✅ NVDA Compatibility
-- Clear, structured text output perfect for screen readers
-- Logical flow with proper pauses and announcements
-- No complex UI elements that might confuse screen readers
-- All important information is announced clearly
-- **Letter-by-letter spelling** for correct answers to help users learn
+- Only native wx controls that NVDA can read: radio buttons, buttons, text boxes, and static text. No custom-drawn controls, no image-only buttons.
+- Every control has a clear visible label and an accessible name.
+- Logical tab order, and focus moves only to the next sensible place: the spelling box at the start of each word, and the Next Word button when a word is finished.
+- All feedback is plain text, not colour or sound alone: correct/incorrect, attempts left, word number, difficulty, and score are all written out in words in the feedback area.
+- No auto-advancing: the program never moves to the next word on its own.
+- **Letter-by-letter spelling** of correct answers, and of words you run out of attempts on, to help you learn.
 
 ### 🎯 Adaptive Difficulty Levels
 - **Easy (2nd-4th Grade)**: Simple, common words with basic spelling patterns
@@ -19,14 +22,14 @@ An accessible spelling test program designed specifically for screen reader user
 - Mix and match difficulties as you progress
 
 ### 📚 Comprehensive Word Lists
-- **300+ carefully selected words** across all difficulty levels
-- **Easy**: ~100 words including sight words, basic everyday words, family/school terms
-- **Medium**: ~100 words including commonly misspelled words and academic vocabulary
-- **Challenging**: ~150+ words including SAT-level vocabulary, scientific terms, and complex spellings
+- **300+ carefully selected words** across all difficulty levels (361 entries in total)
+- **Easy**: 137 words including sight words, basic everyday words, family/school terms
+- **Medium**: 109 words including commonly misspelled words and academic vocabulary
+- **Challenging**: 115 words including SAT-level vocabulary, scientific terms, and complex spellings
 - Randomly selected words for each round to ensure variety
 
 ### 🎯 Smart Testing System
-- 10 words per round (adjustable based on available words)
+- 10 words per round
 - Up to 3 attempts per word
 - Clear feedback after each attempt
 - Round scoring and overall session tracking
@@ -37,43 +40,42 @@ An accessible spelling test program designed specifically for screen reader user
 - Buzzer sound for incorrect attempts (generated programmatically)
 - Fallback to system beep if pygame is not available
 - All sounds are base64 encoded - no external sound files needed
+- Sound is only extra feedback. The result is always written as text as well.
 
 ### 💾 Automatic Results Saving
 - Detailed results saved to timestamped text files
 - Shows each word, your spelling, and whether it was correct
 - Tracks attempts used per word and difficulty level used
 - Round-by-round breakdown with scores and percentages
+- Results are saved when you press Save Results or Quit. The difficulty recorded for each round is the one actually used.
 
 ## Files Included
 
-- `spelling_test.py` - Main program
-- `requirements.txt` - Optional dependencies
+- `spelling_test.py` - Main program (wxPython GUI)
+- `spelling_test_cli_legacy.py` - Retired command-line version, for reference only
+- `requirements.txt` - Dependencies (wxPython required, pygame optional)
 - `install_deps.sh` - Dependency installation script
 - `run_spelling_test.bat` - Windows batch file for easy running
 - `README.md` - This documentation
 
 ## How to Run
 
-### Quick Start (No Installation Required)
+### Install first (wxPython is required for the window)
 ```bash
 cd spelling_test_program
-python3 spelling_test.py
+pip install -r requirements.txt
 ```
+Or run `./install_deps.sh` on Mac/Linux, which installs wxPython and then pygame if it can.
 
-The program works immediately without any dependencies! It will use system beep for sound effects.
-
-### With Sound Effects (Optional)
-If you want the generated chime and buzzer sounds:
-
-```bash
+On Windows, install Python first, then in a command prompt:
+```cmd
 cd spelling_test_program
-./install_deps.sh
-python3 spelling_test.py
+pip install -r requirements.txt
 ```
 
-Or manually install pygame:
+### Start the program
 ```bash
-pip3 install pygame
+python3 spelling_test.py
 ```
 
 ### Windows Users
@@ -85,98 +87,73 @@ python spelling_test.py
 
 ## How to Use
 
-1. **Start the Program**: Run `python3 spelling_test.py`
-2. **Choose Difficulty**: Select easy, medium, or challenging for each round
-3. **Begin Testing**: Press Enter to start the round
-4. **Spell Words**: Listen to each word and type your spelling
-5. **Get Feedback**: Hear success chimes or error buzzers
-6. **Learn from Mistakes**: Incorrect words are spelled out letter-by-letter
-7. **Complete Rounds**: Finish 10 words per round
-8. **View Results**: Automatic scoring after each round
-9. **Save Results**: Results automatically saved to text files
+The window is used in this order, top to bottom (this is also the Tab order):
 
-## Commands
+1. **Difficulty level** - Choose Easy, Medium, or Challenging with the arrow keys.
+2. **Start Round** - Press it to start a round of 10 words.
+3. **Word to spell** - The word is shown here as text, so your screen reader can read it.
+4. **Hear Word Again** - Press it to move focus to the word so NVDA reads it again. Press Tab once to return to the spelling box.
+5. **Your spelling** - Type your spelling here. Focus moves here automatically at the start of each word.
+6. **Check Spelling** - Press it, or press Enter in the spelling box, to check your spelling.
+7. **Next Word** - Press it after a word is finished (correct, or out of attempts). The program never moves on by itself.
+8. **Help** - Writes the help text into the feedback area. Tab to the feedback area to read it.
+9. **Save Results** - Saves your results so far to a timestamped text file.
+10. **Quit** - Saves your results if you have any, then closes the program.
+11. **Feedback and results** - A read-only text area you can Tab to and read at any time. Every result, the attempts left, the score, and the letter-by-letter spelling are written here as text.
 
-### During Difficulty Selection:
-- **'easy'** or **'e'** - Select easy difficulty
-- **'medium'**, **'med'**, or **'m'** - Select medium difficulty  
-- **'challenging'**, **'challenge'**, **'hard'**, **'c'**, or **'h'** - Select challenging difficulty
-- **'quit'** - Exit the program
+## Keyboard
 
-### During the Program:
-- **Type your spelling** - Normal spelling input
-- **'quit'** - Exit the program at any time
-- **'help'** - Show help information
-- **'start'** - Begin a new round
-- **'y'** or **'yes'** - Continue to next round
-- **'n'** or **'no'** - End session and save results
+- Tab and Shift+Tab move between controls in order.
+- Enter in the spelling box checks your spelling.
+- All buttons can be reached and pressed from the keyboard. No mouse is needed.
+- Arrow keys change the difficulty choice.
 
 ## Accessibility Features
 
-### Perfect for NVDA Users
-- ✅ Clear text announcements
-- ✅ Logical information flow
-- ✅ No confusing UI elements
-- ✅ Proper spacing for screen reader pauses
-- ✅ All feedback is text-based
-- ✅ Simple command interface
+### For NVDA Users
+- ✅ Only native wx controls, with visible labels and accessible names
+- ✅ Clear text announcements in a focusable, read-only feedback area
+- ✅ Logical tab order and sensible focus movement
+- ✅ No confusing UI elements, no custom-drawn controls
+- ✅ All feedback is text-based, never colour alone
+- ✅ No timers that steal focus, no auto-advancing
 - ✅ **Letter-by-letter spelling of correct answers**
 - ✅ Clear difficulty level descriptions
 
-### Keyboard-Only Operation
-- ✅ No mouse required
-- ✅ Simple text input
-- ✅ Clear command structure
-- ✅ Consistent interaction patterns
-- ✅ Flexible command input (multiple ways to select options)
+### What was not verified in this change
+This GUI was written and checked on Linux, where wxPython is not installed, so it was **not run live and not tested with NVDA on Windows**. The code compiles, the word lists, sounds, scoring, and results saving were tested headlessly, but NVDA reading order, focus announcements, and the window layout on Windows still need to be checked by running it on Windows with NVDA before it is treated as finished.
 
 ## Sample Session
 
 ```
-Welcome to the NVDA-Friendly Spelling Test Program!
+Welcome to the NVDA-Friendly Spelling Test Program.
 
-=== ROUND 1 ===
+Round 1 started.
+Difficulty: Medium (4th-7th Grade): Moderate difficulty with some tricky spellings
+You will be tested on 10 words. You have 3 attempts per word.
 
-=== DIFFICULTY SELECTION ===
-Choose your difficulty level:
+Word 1 of 10. Difficulty: medium. Type your spelling and press Enter.
 
-EASY: Easy (2nd-4th Grade): Simple, common words with basic spelling patterns
-MEDIUM: Medium (4th-7th Grade): Moderate difficulty with some tricky spellings
-CHALLENGING: Challenging (7th Grade+): Advanced vocabulary and complex spellings
-
-Enter difficulty (easy/medium/challenging): medium
-Selected: Medium (4th-7th Grade): Moderate difficulty with some tricky spellings
-
-You will be tested on 10 medium words.
-
-Word 1 of 10
-Please spell the word: beautiful
-
-Your spelling: beautiful
-Correct! Well done!
+Correct! Well done! The word was: beautiful
+Letter by letter: B E A U T I F U L
 [Chime sound plays]
 
-Word 2 of 10
-Please spell the word: accommodate
+Word 2 of 10. Difficulty: medium. Type your spelling and press Enter.
 
-Your spelling: accomodate
-Incorrect. You have 2 attempt(s) remaining.
+Incorrect. You have 2 attempt(s) remaining. Try again.
 [Buzzer sound plays]
 
-Attempt 2 of 3. Your spelling: acomodate
-Incorrect. You have 1 attempt(s) remaining.
+Incorrect. You have 1 attempt(s) remaining. Try again.
 [Buzzer sound plays]
 
-Attempt 3 of 3. Your spelling: acommodate
-Sorry, you're out of attempts.
+Sorry, you are out of attempts.
 The correct spelling is: accommodate
 Letter by letter: A C C O M M O D A T E
 [Buzzer sound plays]
 
-=== ROUND 1 COMPLETE ===
-Difficulty: MEDIUM
-You got 8 out of 10 words correct!
-Score: 8/10 (80.0%)
+Round 1 complete.
+Difficulty: medium
+You got 8 out of 10 words correct. Score: 8/10 (80.0%).
 ```
 
 ## Results File Format
@@ -218,21 +195,21 @@ Score: 8/10 (80.0%)
 
 ## Word Difficulty Levels
 
-### Easy (2nd-4th Grade) - ~100 Words
+### Easy (2nd-4th Grade) - 137 Words
 **Basic sight words**: the, and, you, that, was, for, are, with, his, they
 **Simple everyday words**: cat, dog, run, jump, play, book, tree, car, sun, moon
 **Colors and descriptors**: red, blue, big, small, happy, sad, good, bad, hot, cold
 **Family and home**: family, mother, father, sister, brother, house, room, door, window
 **School basics**: school, teacher, student, book, read, write, learn, study, class, desk
 
-### Medium (4th-7th Grade) - ~100 Words
+### Medium (4th-7th Grade) - 109 Words
 **Common but longer words**: because, before, friend, school, people, water, house
 **Tricky spellings**: beautiful, different, important, interesting, necessary, remember
 **Academic vocabulary**: beginning, committee, definitely, embarrass, environment, excellent
 **Commonly misspelled**: address, believe, calendar, cemetery, definitely, embarrass, foreign
 **Practical words**: appreciate, appropriate, circumstances, description, discipline, experience
 
-### Challenging (7th Grade+) - ~150+ Words
+### Challenging (7th Grade+) - 115 Words
 **Advanced vocabulary**: acquaintance, conscientious, entrepreneur, fluorescent, hierarchy
 **College prep words**: acknowledgment, bureaucracy, deteriorate, genealogy, idiosyncrasy
 **Scientific terms**: algorithm, atmosphere, bacteria, chromosome, democracy, ecosystem
@@ -250,10 +227,9 @@ Score: 8/10 (80.0%)
 - Automatic fallback to system beep if pygame unavailable
 
 ### NVDA Optimization
-- Uses `print()` statements with proper spacing
-- Avoids complex formatting that might confuse screen readers
+- Uses only native wx controls with accessible names
 - Clear, descriptive text for all program states
-- Consistent command structure throughout
+- Consistent layout and interaction patterns throughout
 - Logical information hierarchy
 - Letter-by-letter spelling for learning reinforcement
 
@@ -265,23 +241,27 @@ Score: 8/10 (80.0%)
 
 ## Troubleshooting
 
+### wxPython is not installed
+- The program prints an error and tells you to run `pip install wxPython`.
+- Install it with `pip install -r requirements.txt`, or run `./install_deps.sh`.
+
 ### No Sound Effects
 - This is normal if pygame is not installed
-- The program uses system beep (\a) as fallback
-- All functionality works perfectly without pygame
+- The program uses the system beep as fallback
+- All functionality works perfectly without pygame, because every result is also written as text
 
 ### Screen Reader Issues
 - The program is designed specifically for NVDA
 - Should work with other screen readers too
 - All output is plain text with clear structure
+- If NVDA does not read the feedback automatically, Tab to the "Feedback and results" area to read it
 
 ### File Permissions
 - Make sure you can write to the program directory
 - Results files are saved in the same folder as the program
 
 ### Difficulty Selection
-- Type the full word or use shortcuts (e/m/c)
-- Case doesn't matter (Easy, easy, EASY all work)
+- Use the arrow keys on the Difficulty level radio buttons
 - You can change difficulty for each round
 
 ## Educational Benefits
@@ -297,7 +277,6 @@ Score: 8/10 (80.0%)
 - **Three clear difficulty levels** for different grade levels
 - **Detailed results** show exactly where students need help
 - **Accessible design** works for students with visual impairments
-- **No setup required** - works immediately on any computer with Python
 - **Automatic record keeping** with timestamped results
 
 ### For Parents
@@ -309,15 +288,14 @@ Score: 8/10 (80.0%)
 
 ## Recommendation
 
-This program is specifically designed to work perfectly with NVDA and provides an excellent spelling practice experience for screen reader users. The adaptive difficulty system makes it suitable for learners from elementary school through high school and beyond.
+This program is specifically designed to work well with NVDA and provides an excellent spelling practice experience for screen reader users. The adaptive difficulty system makes it suitable for learners from elementary school through high school and beyond.
 
 **For the best experience:**
 1. Start with "easy" difficulty to get comfortable with the interface
 2. Use with NVDA or your preferred screen reader
-3. Run in a terminal or command prompt
-4. Ensure you can hear system sounds (for audio feedback)
-5. Have write permissions in the program directory (for saving results)
-6. Progress through difficulty levels as your skills improve
+3. Ensure you can hear system sounds (for audio feedback)
+4. Have write permissions in the program directory (for saving results)
+5. Progress through difficulty levels as your skills improve
 
 **Teaching Tips:**
 - Use "easy" for elementary students or beginners

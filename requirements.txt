@@ -1,3 +1,6 @@
+wxPython>=4.2.0
+# wxPython is required - it provides the accessible GUI window.
+# To install: pip install -r requirements.txt
 pygame>=2.0.0
 # pygame is optional - the program will work without it using system beep
-# To install: pip install pygame
+# To install only pygame: pip install pygame
