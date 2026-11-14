@@ -1,0 +1,3 @@
+pygame>=2.0.0
+# pygame is optional - the program will work without it using system beep
+# To install: pip install pygame

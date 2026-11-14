@@ -1,0 +1,3 @@
+spelling_test_results_*.txt
+__pycache__/
+*.pyc
