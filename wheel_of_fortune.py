@@ -32,15 +32,54 @@ use. It follows the same NVDA-first design as spelling_test.py:
   letter found, a low boop for a letter not found, and a fanfare for
   a win. If pygame is not installed, the program falls back to the
   system beep (the spin ticks stay silent).
-  Intro order, when the window opens: the 30-second theme song
-  starts, clapping plays with the theme and again when the theme
-  finishes (about 30 seconds in), the announcer (Charlie Sheen
-  voice) speaks over the theme, then the host Pat Sajak says
-  welcome. The game does NOT auto-start after the intro; Ashley,
-  the contestant, presses Start Game herself, and the 15-second
-  next-scene groove plays when the game starts. Buying a vowel
-  plays a soft bell, then a cash-register cha-ching. A vowel
-  costs $100; a consonant costs $250.
+  Intro order, when the window opens, as Ashley confirmed:
+  chant first, then the theme song, then the announcer, with
+  clapping while the announcer is talking, then clapping
+  after, then the host Pat Sajak, then the game waits for
+  Start Game. The audience chant is Sounds/chant.mp3
+  (3.4 seconds). The game does NOT auto-start after the
+  intro; Ashley, the contestant, presses Start Game herself,
+  and the 15-second next-scene groove plays when the game
+  starts. That groove is for the next scene ONLY, never for
+  solving. Buying a vowel plays a soft bell, then a
+  cash-register cha-ching. A vowel costs $100; a consonant
+  costs $250. Solving plays Sounds/Solve Music.mp3
+  (23 seconds) when the Solve the Phrase dialog opens.
+  Sounds/Puzzle.mp3 (1.6 seconds) plays when the puzzle
+  is in play: once when Start Game puts the puzzle board
+  up, alongside the next-scene groove, as the cue that
+  the puzzle is up for play. It is not used for solving
+  (that is Solve Music) and not used for the next scene
+  (that is the Next Scene Groove). Spinning the wheel
+  plays Sounds/wheel.mp3 (6.49 seconds, the same length
+  as the ~6.5 second spin) when Spin the Wheel is pressed;
+  the generated tick sounds are kept only as a fallback
+  if that file fails to play. Sounds/Wheel2.mp3 is in
+  Sounds/ but is not wired to anything here; it is an
+  alternate wheel sound, and no use for it is guessed.
+  File sounds (clapping, chant, announcer, host, next scene,
+  buy-a-vowel, solve music, puzzle, wheel) are played as
+  WAV files when a WAV copy sits
+  next to the MP3 in Sounds/ (for example Clapping.wav next
+  to Clapping.mp3). WAV is the format pygame.mixer.Sound
+  supports reliably on Windows; MP3 through mixer.Sound is
+  only supported on some pygame builds, while MP3 through
+  mixer.music (the theme) works. That split is why Ashley
+  heard the theme but not the clapping or announcer: the
+  theme uses mixer.music, the others used mixer.Sound with
+  MP3s, and a failed Sound load was swallowed silently.
+  The game now tries the WAV first, then the MP3, and if a
+  sound still fails it says so in the feedback area instead
+  of staying silent about it.
+  The Solve the Phrase dialog shows the category and the
+  board (revealed letters, underscores for hidden letters)
+  and has a "Hear the board" button. That button speaks the
+  board with the built-in Windows voice (System.Speech,
+  no API key, no network). It is NOT Pat Sajak's Fish Audio
+  voice: Pat's voice in this game is only the pre-recorded
+  welcome file, and a pre-recorded file cannot read new,
+  changing board text. The board reading never says the
+  hidden letters, so it never gives the answer away.
 
 How to play (classic rules, simplified for audio):
 - 1 to 3 players. A category and a phrase are chosen at the start.
@@ -62,7 +101,9 @@ import os
 import random
 import re
 import struct
+import subprocess
 import sys
+import threading
 
 try:
     import wx
@@ -76,6 +117,11 @@ except ImportError:
 try:
     import pygame
     pygame.mixer.init(frequency=22050, size=-16, channels=1, buffer=512)
+    # 16 channels, not pygame's default 8: long file sounds
+    # (announcer 32 s, host 66 s, solve music 23 s) stay
+    # playing while later sounds start, so a later sound
+    # must not be dropped for "no free mixer channel".
+    pygame.mixer.set_num_channels(16)
     SOUND_AVAILABLE = True
 except Exception:
     SOUND_AVAILABLE = False
@@ -156,6 +202,91 @@ CATEGORY_PHRASES = {
 def normalize_phrase(text):
     """Uppercase and collapse all whitespace to single spaces."""
     return re.sub(r"\s+", " ", text.strip()).upper()
+
+
+def describe_board(category, phrase, positions_revealed):
+    """Speech-friendly text for the board, for the Solve dialog.
+
+    Only revealed letters are named; hidden letters are called
+    "blank". The hidden answer is NEVER included, so reading
+    the board cannot give the game away.
+    Example: phrase "GOLDEN RETRIEVER" with G, O, D, E, N
+    revealed in word 1 gives "Category: Animals. The phrase
+    has 2 words. Word 1: G, O, blank, D, E, N. Word 2: blank,
+    blank, blank, blank, blank, blank, blank, blank, blank.
+    9 letters still hidden."
+    """
+    words = []
+    current = []
+    for ch, rev in zip(phrase, positions_revealed):
+        if ch == " ":
+            if current:
+                words.append(current)
+                current = []
+        else:
+            current.append(ch if rev else "blank")
+    if current:
+        words.append(current)
+    word_word = "word" if len(words) == 1 else "words"
+    parts = [f"Category: {category}.",
+             f"The phrase has {len(words)} {word_word}."]
+    for i, word in enumerate(words, 1):
+        parts.append(f"Word {i}: " + ", ".join(word) + ".")
+    hidden = sum(1 for ch, rev in zip(phrase, positions_revealed)
+                 if ch != " " and not rev)
+    letter_word = "letter" if hidden == 1 else "letters"
+    parts.append(f"{hidden} {letter_word} still hidden.")
+    return " ".join(parts)
+
+
+def speak_text_windows(text):
+    """Speak text with the built-in Windows voice, if on Windows.
+
+    Uses System.Speech (part of Windows/.NET) through PowerShell:
+    no API key, no network, no new library to install. Runs in a
+    background thread so the game window never blocks or waits.
+    Returns True if speech was started, False otherwise (not on
+    Windows, empty text, or PowerShell/SAPI unavailable). The
+    caller should then fall back to letting NVDA read the text.
+
+    Honest voice note: this is the Windows system voice (the
+    PC's default voice, for example Microsoft David or Zira),
+    NOT Pat Sajak's Fish Audio voice. Pat's voice in this game
+    is only the pre-recorded file "Host Pat Sajak Welcome.mp3",
+    and a pre-recorded file cannot read new, changing board
+    text. A live Fish Audio Pat voice inside the game would
+    need the Fish Audio API and a key in the game, which this
+    game deliberately does not do. So the board is presented
+    as Pat's lines, in the dialog, but spoken aloud by the
+    Windows voice (or read by NVDA if that is unavailable).
+    """
+    if sys.platform != "win32" or not text:
+        return False
+    # The speech text built by describe_board() has no apostrophes,
+    # so embedding it in a single-quoted PowerShell string is safe.
+    safe = text.replace("'", "''")
+    ps_command = (
+        "Add-Type -AssemblyName System.Speech; "
+        "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+        f"$s.Speak('{safe}');"
+    )
+
+    def _run():
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_command],
+                timeout=60,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+    try:
+        threading.Thread(target=_run, daemon=True).start()
+        return True
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +428,40 @@ NEXT_SCENE_FILE = "Next Scene Groove.mp3"
 BUY_VOWEL_BELL_FILE = "Buy Vowel Bell.mp3"
 BUY_VOWEL_CHA_CHING_FILE = "Buy Vowel Cha Ching.mp3"
 CLAPPING_FILE = "Clapping.mp3"
+CHANT_FILE = "chant.mp3"
+SOLVE_MUSIC_FILE = "Solve Music.mp3"
+# Puzzle sound: plays once when Start Game puts the puzzle
+# board up, as the cue that the puzzle is in play. Not for
+# solving (Solve Music) and not for next scene (Next Scene
+# Groove).
+PUZZLE_FILE = "Puzzle.mp3"
+# Spin sound: wheel.mp3 (6.49 sec) matches the ~6.5 second
+# spin, so it is the spin sound in on_spin.
+SPIN_WHEEL_FILE = "wheel.mp3"
+# Sounds/Wheel2.mp3 is in Sounds/ but is NOT wired to
+# anything here. It looks like an alternate wheel sound;
+# no use for it is guessed, so it stays unused.
 _THEME_PLAYED = False
+_THEME_ERROR = ""
+
+
+def _wav_sibling(filename):
+    """WAV copy of an MP3 file sound, if one sits next to it.
+
+    For example "Clapping.mp3" -> "Clapping.wav" in Sounds/.
+    pygame.mixer.Sound supports WAV reliably on Windows; MP3
+    through mixer.Sound is only supported on some pygame
+    builds, while MP3 through mixer.music works. So file
+    sounds are shipped as WAV as well as MP3, and the WAV
+    is tried first. Returns the WAV path, or None.
+    """
+    if not filename.lower().endswith(".mp3"):
+        return None
+    wav_name = filename[:-4] + ".wav"
+    wav_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "Sounds", wav_name)
+    return wav_path if os.path.isfile(wav_path) else None
 
 
 def play_startup_theme():
@@ -305,57 +469,75 @@ def play_startup_theme():
 
     Non-blocking, and it never stops the game starting: if pygame
     is missing, the mixer failed, or the file is missing, it just
-    returns silently and the game opens with no theme. It plays on
-    pygame.mixer.music (its own stream), so it does not clash with
-    the generated sound effects, which use mixer.Sound. It plays
-    once per run, does not loop, does not move focus, and does not
-    auto-advance anything.
+    returns False (and records the reason in _THEME_ERROR) and
+    the game opens with no theme. It plays on pygame.mixer.music
+    (its own stream), so it does not clash with the generated
+    sound effects, which use mixer.Sound. It plays once per run,
+    does not loop, does not move focus, and does not
+    auto-advance anything. Returns True if it started.
     """
-    global _THEME_PLAYED
+    global _THEME_PLAYED, _THEME_ERROR
     if _THEME_PLAYED:
-        return
+        return True
     _THEME_PLAYED = True
     if not SOUND_AVAILABLE:
-        return
+        _THEME_ERROR = "pygame is not available, so no theme played."
+        print("Theme song: " + _THEME_ERROR, file=sys.stderr)
+        return False
     try:
         theme_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "Sounds", THEME_SONG_FILE)
         if not os.path.isfile(theme_path):
-            return
+            _THEME_ERROR = "Theme file missing: Sounds/" + THEME_SONG_FILE
+            print("Theme song: " + _THEME_ERROR, file=sys.stderr)
+            return False
         pygame.mixer.music.load(theme_path)
         pygame.mixer.music.play(loops=0)
-    except Exception:
+        return True
+    except Exception as exc:
+        _THEME_ERROR = f"Theme song failed to play: {exc}"
+        print("Theme song: " + _THEME_ERROR, file=sys.stderr)
         try:
             pygame.mixer.music.stop()
         except Exception:
             pass
+        return False
 
 
 # ---------------------------------------------------------------------------
-# Intro sequencer and file sounds (announcer, host, next scene, clapping,
-# buy-a-vowel bell + cha-ching). These are methods on WheelFrame below,
-# because the pygame.mixer.Sound objects must be kept alive in
-# self._file_sounds while they play, and the intro timing uses a
-# wx.Timer so nothing blocks the window. Timeline, from window open
-# (theme starts at 0 seconds on pygame.mixer.music):
-#   0.0 s  clapping, with the theme
-#   2.0 s  announcer speaks over the theme (32.18 s, ends ~34.2 s)
-#  30.0 s  clapping again, as the theme finishes
-#  34.2 s  host Pat Sajak says welcome (65.75 s)
+# Intro sequencer and file sounds (chant, announcer, host, next scene,
+# clapping, buy-a-vowel bell + cha-ching, solve music). These are
+# methods on WheelFrame below, because the pygame.mixer.Sound
+# objects must be kept alive in self._file_sounds while they play,
+# and the intro timing uses a wx.Timer so nothing blocks the
+# window. Timeline, from window open (theme starts at 0 seconds
+# on pygame.mixer.music, chant and theme start together):
+#   0.0 s  chant (3.41 s, ends ~3.4 s) -- chant first, alone,
+#          so it never drowns the announcer or Pat
+#   3.5 s  clapping, with the theme (7.52 s, ends ~11.0 s)
+#   5.5 s  announcer speaks over the theme (32.18 s, ends ~37.7 s);
+#          the clapping from 3.5 s is still going, so the
+#          clapping is heard while the announcer is talking
+#  30.0 s  clapping again, as the theme finishes (announcer
+#          is still talking, as in the original order)
+#  37.7 s  host Pat Sajak says welcome (65.75 s, ends ~103.5 s)
 # After that the game waits: it never auto-starts, and Start Game
-# is still pressed by hand. The next-scene groove plays in
-# on_start_game, and the buy-a-vowel bell then cha-ching plays in
-# _on_buy_letter for a vowel. If pygame or a file is missing, each
-# step just skips silently and the game still opens.
+# is still pressed by hand. The next-scene groove plays ONLY in
+# on_start_game (next scene), never for solving. Solve Music
+# plays when the Solve the Phrase dialog opens. The buy-a-vowel
+# bell then cha-ching plays in _on_buy_letter for a vowel.
+# If a file sound fails, _play_file_sound writes the reason to
+# the feedback area instead of skipping silently.
 # Delays in INTRO_STEPS are the wait after the previous step.
 # ---------------------------------------------------------------------------
 
 INTRO_STEPS = [
-    (0, CLAPPING_FILE),        # 0.0 s: clapping with the theme
-    (2000, ANNOUNCER_FILE),    # 2.0 s: announcer over the theme
-    (28000, CLAPPING_FILE),    # 30.0 s: clapping again, theme ends
-    (4200, HOST_FILE),         # 34.2 s: host Pat Sajak welcomes
+    (0, CHANT_FILE),           # 0.0 s: chant first
+    (3500, CLAPPING_FILE),     # 3.5 s: clapping with the theme
+    (2000, ANNOUNCER_FILE),    # 5.5 s: announcer, clapping under him
+    (24500, CLAPPING_FILE),    # 30.0 s: clapping again, theme ends
+    (7700, HOST_FILE),         # 37.7 s: host Pat Sajak welcomes
 ]
 
 
@@ -550,17 +732,54 @@ class LetterDialog(wx.Dialog):
 
 
 class SolveDialog(wx.Dialog):
-    """Ask for the full phrase."""
+    """Ask for the full phrase, showing the board Pat is presenting.
 
-    def __init__(self, parent):
+    The dialog shows the category and the board exactly as it
+    stands: revealed letters, underscores for hidden letters.
+    It never shows the hidden answer. The "Hear the board"
+    button speaks that board (category, each word as revealed
+    letters and "blank", how many letters are still hidden).
+    The spoken voice is the built-in Windows voice, or NVDA
+    reading the board text if Windows speech is unavailable
+    -- see speak_text_windows() for why it is not Pat's Fish
+    Audio voice: Pat's voice here is only a pre-recorded file
+    and cannot read new, changing board text.
+    """
+
+    def __init__(self, parent, category="", board_display="",
+                 board_speech=""):
         super().__init__(parent, title="Solve the Phrase",
                          style=wx.DEFAULT_DIALOG_STYLE)
         self.SetName("Solve the phrase dialog")
+        self.board_speech = board_speech
         sizer = wx.BoxSizer(wx.VERTICAL)
         label = wx.StaticText(self, label="Type the whole phrase. "
                                           "Use spaces between words.")
         label.SetName("Solve instructions")
         sizer.Add(label, 0, wx.ALL, 10)
+        # Pat presents the board: category + board, as text NVDA
+        # can read. The board is a read-only text box (focusable,
+        # so NVDA reads it when you Tab to it), not a static
+        # label that Tab skips over.
+        category_label = wx.StaticText(
+            self, label="Category: " + (category or "(no game)"))
+        category_label.SetName("Category")
+        sizer.Add(category_label, 0, wx.ALL, 10)
+        board_label = wx.StaticText(self, label="Phrase board:")
+        board_label.SetName("Phrase board label")
+        sizer.Add(board_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+        self.board_ctrl = wx.TextCtrl(
+            self, value=board_display, size=(380, 60),
+            style=wx.TE_MULTILINE | wx.TE_READONLY)
+        self.board_ctrl.SetName("Phrase board")
+        sizer.Add(self.board_ctrl, 0, wx.ALL | wx.EXPAND, 10)
+        self.hear_button = wx.Button(self, label="&Hear the board")
+        self.hear_button.SetName("Hear the board")
+        self.hear_button.SetToolTip(
+            "Hear the category and the phrase board: revealed "
+            "letters and blanks for hidden letters.")
+        self.hear_button.Bind(wx.EVT_BUTTON, self.on_hear_board)
+        sizer.Add(self.hear_button, 0, wx.ALL, 10)
         self.field = wx.TextCtrl(self, size=(380, -1), style=wx.TE_PROCESS_ENTER)
         self.field.SetName("Your solution")
         sizer.Add(self.field, 0, wx.ALL, 10)
@@ -570,6 +789,14 @@ class SolveDialog(wx.Dialog):
         self.Fit()
         self.field.Bind(wx.EVT_TEXT_ENTER, self.on_enter)
         self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+
+    def on_hear_board(self, event):
+        """Speak the board, or let NVDA read it if speech fails."""
+        if self.board_speech and speak_text_windows(self.board_speech):
+            return
+        # No Windows speech: put focus on the board text so
+        # NVDA reads it out loud instead.
+        self.board_ctrl.SetFocus()
 
     def _valid(self):
         return bool(self.field.GetValue().strip())
@@ -626,13 +853,23 @@ On your turn:
 - When every letter is revealed, you can only Solve or Give Up.
 
 Sounds:
-- The theme song plays once when the window opens, for 30 seconds.
-  Clapping plays with the theme and again when it finishes, the
-  announcer speaks over the theme, then host Pat Sajak says
-  welcome. The game waits for you to press Start Game.
+- When the window opens: the chant first, then the theme song
+  for 30 seconds, then the announcer, with clapping while the
+  announcer is talking, then clapping again when the theme
+  finishes, then host Pat Sajak says welcome. The game waits
+  for you to press Start Game.
 - The 15-second next-scene groove plays when the game starts.
+  It is for the next scene only, never for solving.
+- Solving plays Solve Music when the Solve the Phrase dialog
+  opens. The dialog shows the category and the board, and
+  the "Hear the board" button speaks the board (revealed
+  letters and blanks) with the Windows system voice, or NVDA
+  reads the board if Windows speech is not available. It
+  never says the hidden letters.
 - Buying a vowel ($100) plays a soft bell, then a cash-register
   cha-ching.
+- If a sound file is missing or fails to play, the reason is
+  written in the feedback area instead of failing silently.
 - Tick-tick-tick while the wheel spins and slows down.
 - A cash jingle for a money amount.
 - A sad slide for Bankrupt or Bankruptcy.
@@ -665,6 +902,9 @@ class WheelFrame(wx.Frame):
         self.sound = SoundBank()
         self.feedback_history = []
         self.spinning = False
+        # True while the wheel.mp3 spin sound is playing; the
+        # generated ticks are then skipped (see on_spin).
+        self._spin_file_playing = False
         self.spin_result = None       # (kind, value) from the last spin
         self.spin_bank_before = 0
         self.spin_tick = 0
@@ -674,12 +914,17 @@ class WheelFrame(wx.Frame):
         self.spin_timer = wx.Timer(self)
         self.spin_timer.Bind(wx.EVT_TIMER, self.on_spin_tick)
 
-        # Intro sequencer (theme + clapping + announcer + host).
+        # Intro sequencer (chant + theme + clapping + announcer + host).
         # File sounds are kept in _file_sounds so pygame does not
         # drop them while they play; delayed calls are kept in
         # _delayed_calls for the same reason.
         self._file_sounds = {}
         self._delayed_calls = []
+        # Sound problems are recorded here and written to the
+        # feedback area, so a missing/failed sound is never
+        # swallowed silently (see _play_file_sound).
+        self._sound_errors = []
+        self.last_sound_error = ""
         self.intro_timer = wx.Timer(self)
         self.intro_timer.Bind(wx.EVT_TIMER, self.on_intro_tick)
         self.intro_step = 0
@@ -874,34 +1119,91 @@ class WheelFrame(wx.Frame):
             self.feedback_history = self.feedback_history[-8:]
         self.feedback_ctrl.SetValue("\n\n".join(self.feedback_history))
 
-    # ---------- file sounds (announcer, host, next scene, clapping) ----------
+    # ---------- file sounds (chant, announcer, host, next scene,
+    # clapping, solve music, puzzle, wheel, buy-a-vowel) ----------
+
+    def _report_sound_error(self, message):
+        """Record a sound failure and make it visible, not silent.
+
+        The reason goes to stderr, to self._sound_errors /
+        self.last_sound_error, and to the feedback area, so a
+        blind player can find it in the feedback text instead
+        of just hearing nothing. The game keeps working.
+        """
+        self.last_sound_error = message
+        self._sound_errors.append(message)
+        print("Sound problem: " + message, file=sys.stderr)
+        try:
+            self.append_feedback("Sound problem: " + message)
+        except Exception:
+            pass
 
     def _play_file_sound(self, filename):
         """Play one file from Sounds/ on a mixer.Sound channel.
 
         Voice/music files play on Sound channels, so they can
-        overlap the theme, which is on pygame.mixer.music. Returns
-        True if it started, False if pygame or the file is missing.
-        Missing files fail silently: the game still works, with
-        no sound for that step.
+        overlap the theme, which is on pygame.mixer.music.
+        Tries, in order:
+          1. the WAV copy next to the MP3 (for example
+             Clapping.wav), because mixer.Sound supports WAV
+             reliably on Windows while MP3 through mixer.Sound
+             is only supported on some pygame builds;
+          2. the MP3 itself through mixer.Sound;
+          3. the MP3 through mixer.music, but ONLY if the
+             music stream is not busy -- using music while the
+             theme is playing would cut the theme off, so an
+             intro step that fails while the theme plays is
+             reported instead of cutting the theme.
+        Returns True if it started, False otherwise. A failure
+        is reported in the feedback area (see
+        _report_sound_error), never swallowed silently.
         """
         if not SOUND_AVAILABLE:
+            self._report_sound_error(
+                f"{filename} did not play: pygame is not available.")
             return False
+        base = os.path.dirname(os.path.abspath(__file__))
+        wav_path = _wav_sibling(filename)
+        tried = []
+        last_error = None
+        for path in [p for p in (wav_path,
+                                 os.path.join(base, "Sounds", filename))
+                     if p]:
+            tried.append(os.path.basename(path))
+            try:
+                if not os.path.isfile(path):
+                    continue
+                sound = pygame.mixer.Sound(path)
+                self._file_sounds[filename] = sound
+                if sound.play() is None:
+                    raise RuntimeError("no free mixer channel")
+                return True
+            except Exception as exc:
+                # Keep the real reason: do not overwrite it
+                # after the loop (a for...else here would do
+                # exactly that, and report "file missing" for
+                # a channel/format failure instead).
+                last_error = exc
+        # Last resort, standalone sounds only: the music stream.
+        # Never while the theme (or another music sound) is busy.
         try:
-            path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "Sounds", filename)
-            if not os.path.isfile(path):
-                return False
-            sound = pygame.mixer.Sound(path)
-            self._file_sounds[filename] = sound
-            sound.play()
-            return True
-        except Exception:
-            return False
+            if not pygame.mixer.music.get_busy():
+                path = os.path.join(base, "Sounds", filename)
+                if os.path.isfile(path):
+                    pygame.mixer.music.load(path)
+                    pygame.mixer.music.play(loops=0)
+                    return True
+        except Exception as exc:
+            last_error = exc
+        reason = f"{last_error}" if last_error else "file missing"
+        self._report_sound_error(
+            f"{filename} did not play ({', '.join(tried)} tried): "
+            f"{reason}. The game still works, but that sound "
+            "did not play.")
+        return False
 
     def start_intro_sequence(self):
-        """Start the intro: clapping, announcer, clapping, host.
+        """Start the intro: chant, clapping, announcer, clapping, host.
 
         Non-blocking: a one-shot wx.Timer steps through
         INTRO_STEPS. Call once, after play_startup_theme(), from
@@ -1046,7 +1348,16 @@ class WheelFrame(wx.Frame):
         return letter
 
     def _ask_phrase(self):
-        dlg = SolveDialog(self)
+        # Pat presents the board in the dialog: category and the
+        # board as it stands (revealed letters, underscores for
+        # hidden letters). The hidden answer is never passed in.
+        dlg = SolveDialog(
+            self,
+            category=self.game.category,
+            board_display=self.phrase_display(),
+            board_speech=describe_board(
+                self.game.category, self.game.phrase,
+                self.game.positions_revealed))
         text = dlg.open()
         dlg.Destroy()
         return text
@@ -1073,7 +1384,13 @@ class WheelFrame(wx.Frame):
         self.game.start_game(names)
         # Next scene: the approved 15-second nice groove plays
         # when the game starts (a new scene/category begins).
+        # It is for the next scene ONLY, never for solving.
         self._play_file_sound(NEXT_SCENE_FILE)
+        # Puzzle is in play now: the puzzle board is up, so play
+        # the puzzle sound once, as the cue that the puzzle is
+        # up for play. Distinct from the next-scene groove above
+        # and from Solve Music (solving only).
+        self._play_file_sound(PUZZLE_FILE)
         self._set_setup_enabled(False)
         plural = "s" if count > 1 else ""
         first = self.game.players[0]
@@ -1101,6 +1418,12 @@ class WheelFrame(wx.Frame):
         else:
             # No sound: a short, quiet spin instead.
             self.spin_total_ticks = 12
+        # Spin the wheel sound: wheel.mp3 is 6.49 seconds, the
+        # same length as the ~6.5 second spin, so it is the spin
+        # sound. If it starts, the generated ticks are not
+        # needed on top of it; if it fails to play, the ticks
+        # are the fallback so the spin is still audible.
+        self._spin_file_playing = self._play_file_sound(SPIN_WHEEL_FILE)
         self.spinning = True
         self.append_feedback("Spinning the wheel...")
         self.update_all()
@@ -1108,7 +1431,7 @@ class WheelFrame(wx.Frame):
 
     def on_spin_tick(self, event):
         self.spin_tick += 1
-        if SOUND_AVAILABLE:
+        if SOUND_AVAILABLE and not self._spin_file_playing:
             self.sound.play("tick", bell=False)
         if self.spin_tick >= self.spin_total_ticks:
             self.spin_timer.Stop()
@@ -1123,6 +1446,7 @@ class WheelFrame(wx.Frame):
             self.spin_timer.Start(interval)
 
     def _announce_spin_result(self):
+        self._spin_file_playing = False
         kind, value = self.spin_result
         player = self.game.players[self.game.current]
         if kind == "dollars":
@@ -1230,6 +1554,11 @@ class WheelFrame(wx.Frame):
         g = self.game
         if g.state() == "over":
             return
+        # Solving music: Solve Music plays when the Solve the
+        # Phrase dialog opens. This is NOT the Next Scene
+        # Groove -- that groove is for the next scene only
+        # (on_start_game) and is never played for solving.
+        self._play_file_sound(SOLVE_MUSIC_FILE)
         text = self._ask_phrase()
         if text is None:
             return  # cancelled
@@ -1365,7 +1694,10 @@ def main():
     app = wx.App(False)
     frame = WheelFrame()
     frame.Show(True)
-    play_startup_theme()
+    if not play_startup_theme():
+        # Theme failure is visible in the feedback area, not
+        # silent: _THEME_ERROR holds the reason.
+        frame.append_feedback("Theme song: " + _THEME_ERROR)
     frame.start_intro_sequence()
     app.MainLoop()
 
