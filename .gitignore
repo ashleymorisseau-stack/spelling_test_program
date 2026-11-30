@@ -1,3 +1,6 @@
 spelling_test_results_*.txt
 __pycache__/
 *.pyc
+# Fish Audio API key for Pat's "Hear the board" voice.
+# fish_audio_key.txt lives only on the PC, never on GitHub.
+fish_audio_key.txt

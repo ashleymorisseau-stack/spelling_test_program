@@ -73,13 +73,19 @@ use. It follows the same NVDA-first design as spelling_test.py:
   of staying silent about it.
   The Solve the Phrase dialog shows the category and the
   board (revealed letters, underscores for hidden letters)
-  and has a "Hear the board" button. That button speaks the
-  board with the built-in Windows voice (System.Speech,
-  no API key, no network). It is NOT Pat Sajak's Fish Audio
-  voice: Pat's voice in this game is only the pre-recorded
-  welcome file, and a pre-recorded file cannot read new,
-  changing board text. The board reading never says the
-  hidden letters, so it never gives the answer away.
+  and has a "Hear the board" button. That button first tries
+  Pat Sajak's Fish Audio voice: it sends the board text to
+  Fish Audio and plays Pat reading it. That needs a Fish
+  Audio key, read only from a local file called
+  fish_audio_key.txt in the game folder, or from the
+  FISH_AUDIO_API_KEY environment variable. The key is never
+  written into the game, never logged, and never pushed to
+  GitHub (fish_audio_key.txt is in .gitignore). If the key
+  file is missing, or there is no internet, or Fish Audio
+  does not answer, the button falls back to the built-in
+  Windows voice (System.Speech, no API key, no network),
+  and says so in the feedback area. The board reading never
+  says the hidden letters, so it never gives the answer away.
 
 How to play (classic rules, simplified for audio):
 - 1 to 3 players. A category and a phrase are chosen at the start.
@@ -96,6 +102,7 @@ How to play (classic rules, simplified for audio):
 
 import datetime
 import io
+import json
 import math
 import os
 import random
@@ -103,7 +110,11 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
+import time
+import urllib.error
+import urllib.request
 
 try:
     import wx
@@ -250,15 +261,15 @@ def speak_text_windows(text):
     caller should then fall back to letting NVDA read the text.
 
     Honest voice note: this is the Windows system voice (the
-    PC's default voice, for example Microsoft David or Zira),
-    NOT Pat Sajak's Fish Audio voice. Pat's voice in this game
-    is only the pre-recorded file "Host Pat Sajak Welcome.mp3",
-    and a pre-recorded file cannot read new, changing board
-    text. A live Fish Audio Pat voice inside the game would
-    need the Fish Audio API and a key in the game, which this
-    game deliberately does not do. So the board is presented
-    as Pat's lines, in the dialog, but spoken aloud by the
-    Windows voice (or read by NVDA if that is unavailable).
+    PC's default voice, for example Microsoft David or Zira).
+    It is the fallback for "Hear the board": the button tries
+    Pat Sajak's Fish Audio voice first (speak_text_pat),
+    and only uses this Windows voice when Pat is not
+    available -- no key file, no internet, Fish Audio does
+    not answer, or the Pat audio will not play. So the board
+    is presented as Pat's lines, in the dialog, and spoken
+    aloud by Pat when possible, by the Windows voice when
+    not (or read by NVDA if that is unavailable too).
     """
     if sys.platform != "win32" or not text:
         return False
@@ -287,6 +298,253 @@ def speak_text_windows(text):
         return True
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# Pat Sajak's Fish Audio voice for "Hear the board".
+#
+# Pat's voice in this game is the Fish Audio voice titled
+# "patric say jack". Its reference id is stored in
+# Sounds/"Pat Sajak Reference Id.txt" (one id, on one line,
+# the same pattern as Sounds/"Charlie Sheen Refference Id.txt").
+# The id is not a secret, but the Fish Audio API key IS:
+# the key is NEVER written into this file, NEVER logged, and
+# NEVER pushed to GitHub. At run time it is read only from
+# a local file called fish_audio_key.txt in the game folder
+# (the same folder as this file), or from the
+# FISH_AUDIO_API_KEY environment variable. The file is in
+# .gitignore so it can never be pushed by accident.
+# One-time setup on the PC: create fish_audio_key.txt in the
+# spelling_test_program folder and put the Fish Audio API
+# key on one line in it. Do NOT push that file.
+# If the key file is missing or empty, or there is no
+# internet, or Fish Audio does not answer, or the spoken
+# board will not play, "Hear the board" falls back to the
+# Windows voice above (speak_text_windows), and says so in
+# the feedback area in plain words -- never with the key.
+# ---------------------------------------------------------------------------
+
+PAT_REFERENCE_ID_FALLBACK = "b5d8000d37ef4e6aa64306f4152379b5"
+PAT_REFERENCE_ID_FILE = "Pat Sajak Reference Id.txt"
+FISH_AUDIO_KEY_FILE = "fish_audio_key.txt"
+FISH_AUDIO_TTS_URL = "https://api.fish.audio/v1/tts"
+FISH_AUDIO_TTS_MODEL = "s2.1-pro-free"  # free model, not paid s2.1-pro
+
+
+def _game_folder():
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_pat_reference_id():
+    """Pat's Fish Audio reference id, from Sounds/ if present.
+
+    Reads Sounds/"Pat Sajak Reference Id.txt" (one id, one
+    line). If that file is missing or empty, uses the id
+    this game was built with, so the button still works.
+    """
+    try:
+        path = os.path.join(_game_folder(), "Sounds",
+                            PAT_REFERENCE_ID_FILE)
+        with open(path, "r", encoding="utf-8") as f:
+            value = f.read().strip()
+        if value:
+            return value
+    except Exception:
+        pass
+    return PAT_REFERENCE_ID_FALLBACK
+
+
+def _load_fish_audio_key():
+    """The Fish Audio API key, from the environment or a file.
+
+    The environment variable FISH_AUDIO_API_KEY wins; otherwise
+    fish_audio_key.txt in the game folder is read. The value
+    is stripped of whitespace. Returns "" when there is no
+    key. The key is NEVER printed, logged, or written anywhere.
+    """
+    value = os.environ.get("FISH_AUDIO_API_KEY", "")
+    if value and value.strip():
+        return value.strip()
+    try:
+        path = os.path.join(_game_folder(), FISH_AUDIO_KEY_FILE)
+        with open(path, "r", encoding="utf-8") as f:
+            value = f.read().strip()
+        if value:
+            return value
+    except Exception:
+        pass
+    return ""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, like the Fish Audio helper does."""
+
+    def redirect_request(self, *args):
+        raise RuntimeError("redirect refused, verify the endpoint")
+
+
+def _fish_audio_tts_bytes(text, api_key, reference_id, _opener=None):
+    """Ask Fish Audio to speak text, return the MP3 bytes.
+
+    Same call shape as the Fish Audio helper
+    (custom.fish-audio/bin/fish_audio.py tts): POST
+    /v1/tts with {"text", "format": "mp3", "chunk_length":
+    200, "normalize": true, "reference_id", "language":
+    "en"}, Bearer key, model header s2.1-pro-free.
+    _opener is a test hook only: a fake opener the tests
+    pass in so no real request is ever made in tests.
+    Raises RuntimeError with a plain-word reason (never
+    containing the key) when Fish Audio does not answer.
+    """
+    body = {
+        "text": text,
+        "format": "mp3",
+        "chunk_length": 200,
+        "normalize": True,
+        "reference_id": reference_id,
+        "language": "en",
+    }
+    request = urllib.request.Request(
+        FISH_AUDIO_TTS_URL,
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + api_key,
+            "model": FISH_AUDIO_TTS_MODEL,
+        },
+    )
+    opener = _opener or urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(request, timeout=60) as response:
+            status = response.status
+            headers = response.headers
+            audio = response.read()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(
+            "Fish Audio did not answer (status %s) - using the "
+            "Windows voice for now" % exc.code)
+    except urllib.error.URLError:
+        raise RuntimeError(
+            "There is no internet connection to Fish Audio right "
+            "now - using the Windows voice for now")
+    except Exception:
+        raise RuntimeError(
+            "Fish Audio did not answer - using the Windows voice "
+            "for now")
+    content_type = ""
+    try:
+        content_type = headers.get_content_type() if headers else ""
+    except Exception:
+        pass
+    if status != 200 or "json" in content_type:
+        raise RuntimeError(
+            "Fish Audio did not answer (status %s) - using the "
+            "Windows voice for now" % status)
+    return audio
+
+
+def _play_pat_mp3_bytes(audio_bytes):
+    """Play Fish Audio MP3 bytes, then delete the temp file.
+
+    The bytes are written to a temp .mp3 file, played
+    through pygame, and the file is deleted after playback
+    finishes. MP3 through mixer.Sound is only supported on
+    some pygame builds, so if Sound will not play it, the
+    music stream is tried -- but only when it is not busy,
+    so it never cuts off Solve Music or the theme. Returns
+    True if it played, False otherwise.
+    """
+    if not SOUND_AVAILABLE or not audio_bytes:
+        return False
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                suffix=".mp3", prefix="pat_board_",
+                delete=False) as tmp:
+            tmp.write(audio_bytes)
+            tmp_path = tmp.name
+        try:
+            sound = pygame.mixer.Sound(tmp_path)
+        except Exception:
+            sound = None
+        if sound is not None:
+            channel = sound.play()
+            if channel is None:
+                return False
+            while channel.get_busy():
+                time.sleep(0.1)
+            return True
+        try:
+            if pygame.mixer.music.get_busy():
+                return False
+            pygame.mixer.music.load(tmp_path)
+            pygame.mixer.music.play(loops=0)
+            while pygame.mixer.music.get_busy():
+                time.sleep(0.1)
+            return True
+        except Exception:
+            return False
+    except Exception:
+        return False
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
+
+
+def speak_text_pat(text, on_failed=None, _opener=None, _play=None):
+    """Speak text in Pat Sajak's Fish Audio voice, if possible.
+
+    Runs in a background thread so the game window never
+    freezes. Returns (True, None) when a Pat attempt has
+    started, or (False, reason) when Pat is not available
+    right now -- for example the key file is missing -- and
+    the caller should fall back to the Windows voice.
+    The reason is plain words and never contains the key.
+    If the attempt starts but Fish Audio or playback then
+    fails, on_failed(reason) is called from the background
+    thread, so the caller can fall back to the Windows voice
+    (use wx.CallAfter to run that fallback on the main
+    thread). _opener / _play are test hooks only.
+    """
+    if not text:
+        return (False, "There is no board to read.")
+    api_key = _load_fish_audio_key()
+    if not api_key:
+        return (False, "Pat's voice needs the Fish Audio key "
+                       "file - using the Windows voice for now")
+    if not SOUND_AVAILABLE:
+        return (False, "Pat's voice needs sound on this PC - "
+                       "using the Windows voice for now")
+    reference_id = _load_pat_reference_id()
+    play = _play or _play_pat_mp3_bytes
+
+    def _run():
+        try:
+            audio = _fish_audio_tts_bytes(
+                text, api_key, reference_id, _opener=_opener)
+        except Exception as exc:
+            if on_failed:
+                on_failed(str(exc))
+            return
+        try:
+            played = play(audio)
+        except Exception:
+            played = False
+        if not played and on_failed:
+            on_failed("Pat's voice file could not play on this "
+                      "PC - using the Windows voice for now")
+
+    try:
+        threading.Thread(target=_run, daemon=True).start()
+        return (True, None)
+    except Exception:
+        return (False, "Pat's voice could not start - using the "
+                       "Windows voice for now")
 
 
 # ---------------------------------------------------------------------------
@@ -739,11 +997,12 @@ class SolveDialog(wx.Dialog):
     It never shows the hidden answer. The "Hear the board"
     button speaks that board (category, each word as revealed
     letters and "blank", how many letters are still hidden).
-    The spoken voice is the built-in Windows voice, or NVDA
-    reading the board text if Windows speech is unavailable
-    -- see speak_text_windows() for why it is not Pat's Fish
-    Audio voice: Pat's voice here is only a pre-recorded file
-    and cannot read new, changing board text.
+    It tries Pat Sajak's Fish Audio voice first
+    (speak_text_pat, key from fish_audio_key.txt), and falls
+    back to the built-in Windows voice, or NVDA reading the
+    board text if Windows speech is unavailable too. If Pat
+    is not available, the reason is written in the feedback
+    area in plain words.
     """
 
     def __init__(self, parent, category="", board_display="",
@@ -791,7 +1050,45 @@ class SolveDialog(wx.Dialog):
         self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
 
     def on_hear_board(self, event):
-        """Speak the board, or let NVDA read it if speech fails."""
+        """Speak the board in Pat's voice, or fall back.
+
+        Tries Pat Sajak's Fish Audio voice first. If Pat is
+        not available right now, or the Pat attempt fails,
+        falls back to the Windows voice, and if that fails
+        too, puts focus on the board text so NVDA reads it.
+        The fallback runs on the main thread (wx.CallAfter)
+        because the Pat failure is reported from a background
+        thread. The reason Pat was not used is written in
+        the feedback area, in plain words, never with the key.
+        """
+        if not self.board_speech:
+            self.board_ctrl.SetFocus()
+            return
+        started, reason = speak_text_pat(
+            self.board_speech,
+            on_failed=lambda r: wx.CallAfter(
+                self._hear_board_fallback, r))
+        if started:
+            return
+        self._hear_board_fallback(reason)
+
+    def _hear_board_fallback(self, reason):
+        """Windows voice (then NVDA) after Pat was not used."""
+        if reason:
+            parent = None
+            get_parent = getattr(self, "GetParent", None)
+            if callable(get_parent):
+                try:
+                    parent = get_parent()
+                except Exception:
+                    parent = None
+            if parent is not None and hasattr(parent,
+                                             "append_feedback"):
+                try:
+                    parent.append_feedback(
+                        "Hear the board: " + reason + ".")
+                except Exception:
+                    pass
         if self.board_speech and speak_text_windows(self.board_speech):
             return
         # No Windows speech: put focus on the board text so
@@ -863,9 +1160,11 @@ Sounds:
 - Solving plays Solve Music when the Solve the Phrase dialog
   opens. The dialog shows the category and the board, and
   the "Hear the board" button speaks the board (revealed
-  letters and blanks) with the Windows system voice, or NVDA
-  reads the board if Windows speech is not available. It
-  never says the hidden letters.
+  letters and blanks) in Pat Sajak's Fish Audio voice when
+  his key file is there, or with the Windows system voice
+  if Pat is not available, or NVDA reads the board if
+  Windows speech is not available. It never says the hidden
+  letters.
 - Buying a vowel ($100) plays a soft bell, then a cash-register
   cha-ching.
 - If a sound file is missing or fails to play, the reason is
