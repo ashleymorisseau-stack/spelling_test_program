@@ -19,12 +19,28 @@ use. It follows the same NVDA-first design as spelling_test.py:
   Game). Focus is never stolen while you are typing, and the program
   never auto-advances: after a Bankrupt, a Bankruptcy or a wrong
   solve you must press Give Up to pass the turn yourself.
-- Sounds are generated programmatically (no audio files needed):
-  tick-tick-tick while the wheel spins and slows, a cash jingle for a
+- Sounds are generated programmatically (no audio files needed),
+  except for one: the theme song. When the window opens, the
+  30-second theme song in Sounds/Theme Song 30 Seconds.mp3 plays
+  once (a trim taken from the start of Sounds/Theme Song.mp3,
+  which is about 3 minutes 5 seconds and is kept untouched).
+  It plays in the background and never blocks the window, never
+  steals focus, and never auto-advances the game. If pygame or
+  the file is missing, the game just starts silently.
+  The game sounds are: tick-tick-tick while the wheel spins and slows, a cash jingle for a
   money amount, a sad slide for Bankrupt/Bankruptcy, a ding for a
   letter found, a low boop for a letter not found, and a fanfare for
   a win. If pygame is not installed, the program falls back to the
   system beep (the spin ticks stay silent).
+  Intro order, when the window opens: the 30-second theme song
+  starts, clapping plays with the theme and again when the theme
+  finishes (about 30 seconds in), the announcer (Charlie Sheen
+  voice) speaks over the theme, then the host Pat Sajak says
+  welcome. The game does NOT auto-start after the intro; Ashley,
+  the contestant, presses Start Game herself, and the 15-second
+  next-scene groove plays when the game starts. Buying a vowel
+  plays a soft bell, then a cash-register cha-ching. A vowel
+  costs $100; a consonant costs $250.
 
 How to play (classic rules, simplified for audio):
 - 1 to 3 players. A category and a phrase are chosen at the start.
@@ -262,6 +278,85 @@ class SoundBank:
         except Exception:
             if bell:
                 wx.Bell()
+
+
+# ---------------------------------------------------------------------------
+# Startup theme song. The one audio file the game plays from disk.
+# Sounds/Theme Song 30 Seconds.mp3 is a 30-second trim taken from the
+# start of Sounds/Theme Song.mp3 (about 3 minutes 5 seconds). The full
+# song is kept in the repo untouched; the game only plays the trim.
+# ---------------------------------------------------------------------------
+
+THEME_SONG_FILE = "Theme Song 30 Seconds.mp3"
+# Approved voice/music files in Sounds/ (copied in from Ashley's
+# hear-first files). Clapping.mp3 and the 30-second theme were
+# already in Sounds/.
+ANNOUNCER_FILE = "Announcer Opening.mp3"
+HOST_FILE = "Host Pat Sajak Welcome.mp3"
+NEXT_SCENE_FILE = "Next Scene Groove.mp3"
+BUY_VOWEL_BELL_FILE = "Buy Vowel Bell.mp3"
+BUY_VOWEL_CHA_CHING_FILE = "Buy Vowel Cha Ching.mp3"
+CLAPPING_FILE = "Clapping.mp3"
+_THEME_PLAYED = False
+
+
+def play_startup_theme():
+    """Play the 30-second theme song once, when the window opens.
+
+    Non-blocking, and it never stops the game starting: if pygame
+    is missing, the mixer failed, or the file is missing, it just
+    returns silently and the game opens with no theme. It plays on
+    pygame.mixer.music (its own stream), so it does not clash with
+    the generated sound effects, which use mixer.Sound. It plays
+    once per run, does not loop, does not move focus, and does not
+    auto-advance anything.
+    """
+    global _THEME_PLAYED
+    if _THEME_PLAYED:
+        return
+    _THEME_PLAYED = True
+    if not SOUND_AVAILABLE:
+        return
+    try:
+        theme_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "Sounds", THEME_SONG_FILE)
+        if not os.path.isfile(theme_path):
+            return
+        pygame.mixer.music.load(theme_path)
+        pygame.mixer.music.play(loops=0)
+    except Exception:
+        try:
+            pygame.mixer.music.stop()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Intro sequencer and file sounds (announcer, host, next scene, clapping,
+# buy-a-vowel bell + cha-ching). These are methods on WheelFrame below,
+# because the pygame.mixer.Sound objects must be kept alive in
+# self._file_sounds while they play, and the intro timing uses a
+# wx.Timer so nothing blocks the window. Timeline, from window open
+# (theme starts at 0 seconds on pygame.mixer.music):
+#   0.0 s  clapping, with the theme
+#   2.0 s  announcer speaks over the theme (32.18 s, ends ~34.2 s)
+#  30.0 s  clapping again, as the theme finishes
+#  34.2 s  host Pat Sajak says welcome (65.75 s)
+# After that the game waits: it never auto-starts, and Start Game
+# is still pressed by hand. The next-scene groove plays in
+# on_start_game, and the buy-a-vowel bell then cha-ching plays in
+# _on_buy_letter for a vowel. If pygame or a file is missing, each
+# step just skips silently and the game still opens.
+# Delays in INTRO_STEPS are the wait after the previous step.
+# ---------------------------------------------------------------------------
+
+INTRO_STEPS = [
+    (0, CLAPPING_FILE),        # 0.0 s: clapping with the theme
+    (2000, ANNOUNCER_FILE),    # 2.0 s: announcer over the theme
+    (28000, CLAPPING_FILE),    # 30.0 s: clapping again, theme ends
+    (4200, HOST_FILE),         # 34.2 s: host Pat Sajak welcomes
+]
 
 
 # ---------------------------------------------------------------------------
@@ -531,6 +626,13 @@ On your turn:
 - When every letter is revealed, you can only Solve or Give Up.
 
 Sounds:
+- The theme song plays once when the window opens, for 30 seconds.
+  Clapping plays with the theme and again when it finishes, the
+  announcer speaks over the theme, then host Pat Sajak says
+  welcome. The game waits for you to press Start Game.
+- The 15-second next-scene groove plays when the game starts.
+- Buying a vowel ($100) plays a soft bell, then a cash-register
+  cha-ching.
 - Tick-tick-tick while the wheel spins and slows down.
 - A cash jingle for a money amount.
 - A sad slide for Bankrupt or Bankruptcy.
@@ -571,6 +673,17 @@ class WheelFrame(wx.Frame):
         self.spin_accel = 18
         self.spin_timer = wx.Timer(self)
         self.spin_timer.Bind(wx.EVT_TIMER, self.on_spin_tick)
+
+        # Intro sequencer (theme + clapping + announcer + host).
+        # File sounds are kept in _file_sounds so pygame does not
+        # drop them while they play; delayed calls are kept in
+        # _delayed_calls for the same reason.
+        self._file_sounds = {}
+        self._delayed_calls = []
+        self.intro_timer = wx.Timer(self)
+        self.intro_timer.Bind(wx.EVT_TIMER, self.on_intro_tick)
+        self.intro_step = 0
+        self.intro_started = False
 
         panel = wx.Panel(self)
         panel.SetName("Wheel of Fortune main panel")
@@ -761,6 +874,73 @@ class WheelFrame(wx.Frame):
             self.feedback_history = self.feedback_history[-8:]
         self.feedback_ctrl.SetValue("\n\n".join(self.feedback_history))
 
+    # ---------- file sounds (announcer, host, next scene, clapping) ----------
+
+    def _play_file_sound(self, filename):
+        """Play one file from Sounds/ on a mixer.Sound channel.
+
+        Voice/music files play on Sound channels, so they can
+        overlap the theme, which is on pygame.mixer.music. Returns
+        True if it started, False if pygame or the file is missing.
+        Missing files fail silently: the game still works, with
+        no sound for that step.
+        """
+        if not SOUND_AVAILABLE:
+            return False
+        try:
+            path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "Sounds", filename)
+            if not os.path.isfile(path):
+                return False
+            sound = pygame.mixer.Sound(path)
+            self._file_sounds[filename] = sound
+            sound.play()
+            return True
+        except Exception:
+            return False
+
+    def start_intro_sequence(self):
+        """Start the intro: clapping, announcer, clapping, host.
+
+        Non-blocking: a one-shot wx.Timer steps through
+        INTRO_STEPS. Call once, after play_startup_theme(), from
+        main(). Does nothing if pygame is missing or if it has
+        already started. Never auto-starts the game.
+        """
+        if self.intro_started or not SOUND_AVAILABLE:
+            return
+        self.intro_started = True
+        self.intro_step = 0
+        delay, _filename = INTRO_STEPS[0]
+        self.intro_timer.Start(delay if delay > 0 else 1, oneShot=True)
+
+    def on_intro_tick(self, event):
+        """Play the current intro step, then schedule the next."""
+        if self.intro_step >= len(INTRO_STEPS):
+            self.intro_timer.Stop()
+            return
+        _delay, filename = INTRO_STEPS[self.intro_step]
+        self._play_file_sound(filename)
+        self.intro_step += 1
+        if self.intro_step < len(INTRO_STEPS):
+            next_delay = INTRO_STEPS[self.intro_step][0]
+            self.intro_timer.Start(
+                next_delay if next_delay > 0 else 1, oneShot=True)
+        else:
+            self.intro_timer.Stop()
+
+    def _play_buy_vowel_sounds(self):
+        """Buy-a-vowel sounds: soft bell now, cha-ching after it.
+
+        The bell is 1.6 seconds, so the cha-ching is scheduled
+        1600 ms later with wx.CallLater (non-blocking).
+        """
+        self._play_file_sound(BUY_VOWEL_BELL_FILE)
+        call = wx.CallLater(
+            1600, self._play_file_sound, BUY_VOWEL_CHA_CHING_FILE)
+        self._delayed_calls.append(call)
+
     def phrase_display(self):
         """The phrase with hidden letters as underscores."""
         g = self.game
@@ -891,6 +1071,9 @@ class WheelFrame(wx.Frame):
         self.spin_timer.Stop()
         self.spinning = False
         self.game.start_game(names)
+        # Next scene: the approved 15-second nice groove plays
+        # when the game starts (a new scene/category begins).
+        self._play_file_sound(NEXT_SCENE_FILE)
         self._set_setup_enabled(False)
         plural = "s" if count > 1 else ""
         first = self.game.players[0]
@@ -1021,6 +1204,9 @@ class WheelFrame(wx.Frame):
                 return
             count = g.buy_vowel(letter)
             cost = 100
+            # Buy a vowel ($100, unchanged): soft bell, then the
+            # cash-register cha-ching 1.6 seconds later.
+            self._play_buy_vowel_sounds()
             focus_button = self.buy_v_button
 
         if count > 0:
@@ -1179,6 +1365,8 @@ def main():
     app = wx.App(False)
     frame = WheelFrame()
     frame.Show(True)
+    play_startup_theme()
+    frame.start_intro_sequence()
     app.MainLoop()
 
 
