@@ -91,7 +91,9 @@ How to play (classic rules, simplified for audio):
   player starts the main game. A wrong toss-up locks that
   player out of the toss-up only.
 - Then a category and a phrase are chosen for the main game.
-  Pat reads the board out loud when you press Hear the Board.
+  Pat reads the board out loud automatically whenever it
+  changes, so you do not have to ask him. The Hear the Board
+  button is still there if you want him to read it again.
 - On your turn you may: Spin the Wheel, Solve the Phrase, or
   Give Up (pass the turn).
 - A money spin adds dollars to your bank. After a money spin you may
@@ -1369,8 +1371,8 @@ class WheelFrame(wx.Frame):
                   "buzz in when you know it. Then the main game: a "
                   "category and a phrase are picked, and players take "
                   "turns spinning, buying letters, and solving. Pat "
-                  "reads the board out loud when you press Hear the "
-                  "Board.",
+                  "reads the board out loud automatically whenever "
+                  "it changes, so you do not have to ask him.",
         )
         intro.Wrap(680)
         intro.SetName("Welcome message")
@@ -1950,6 +1952,27 @@ class WheelFrame(wx.Frame):
         if not speak_text_windows(self._current_board_speech()):
             self.phrase_label.SetFocus()
 
+    def _auto_read_board(self):
+        """Pat automatically reads the board, no button needed.
+
+        Called whenever the board changes: when the toss-up
+        starts, when a toss-up letter is revealed, when the
+        main game starts, after a spin, after buying a
+        letter, and after passing the turn. Tries Pat's
+        Fish Audio voice first, then the Windows voice.
+        The Hear the Board button is still there if she
+        wants Pat to read it again.
+        """
+        speech = self._current_board_speech()
+        if not speech:
+            return
+        started, reason = speak_text_pat(
+            speech,
+            on_failed=lambda r: wx.CallAfter(
+                self._hear_board_fallback_main, r))
+        if not started:
+            self._hear_board_fallback_main(reason)
+
     # ---------- setup / game flow ----------
 
     def on_player_count_changed(self, event):
@@ -1981,9 +2004,10 @@ class WheelFrame(wx.Frame):
             f"Board: {self.game.tossup_board()}\n"
             "Press Reveal Next Toss-Up Letter to show a letter, "
             "then Buzz In to Solve when you know it. "
-            "Pat can read the board if you press Hear the Board."
+            "Pat reads the board out loud automatically."
         )
         self.update_all()
+        self._auto_read_board()
         self.tossup_reveal_button.SetFocus()
 
     def _start_main_after_tossup(self):
@@ -1998,6 +2022,7 @@ class WheelFrame(wx.Frame):
             "You can: Spin the Wheel, Solve the Phrase, or Give Up."
         )
         self.update_all()
+        self._auto_read_board()
         self.spin_button.SetFocus()
 
     def on_reveal_tossup(self, event):
@@ -2015,6 +2040,7 @@ class WheelFrame(wx.Frame):
                 f"Toss-up letter revealed: {letter}. "
                 f"Board: {self.game.tossup_board()}")
         self.update_all()
+        self._auto_read_board()
         self.tossup_reveal_button.SetFocus()
 
     def on_buzz_tossup(self, event):
@@ -2152,6 +2178,7 @@ class WheelFrame(wx.Frame):
             )
             self.pass_button.SetFocus()
         self.update_all()
+        self._auto_read_board()
 
     def on_buy_consonant(self, event):
         self._on_buy_letter("consonant")
@@ -2219,6 +2246,7 @@ class WheelFrame(wx.Frame):
                 f"${player['bank']}."
             )
         self.update_all()
+        self._auto_read_board()
         focus_button.SetFocus()
 
     def on_solve(self, event):
@@ -2281,6 +2309,7 @@ class WheelFrame(wx.Frame):
             f"${player['bank']}. {options}"
         )
         self.update_all()
+        self._auto_read_board()
         focus_button.SetFocus()
 
     def on_new_game(self, event):
