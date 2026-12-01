@@ -39,18 +39,15 @@ use. It follows the same NVDA-first design as spelling_test.py:
   Start Game. The audience chant is Sounds/chant.mp3
   (3.4 seconds). The game does NOT auto-start after the
   intro; Ashley, the contestant, presses Start Game herself,
-  and the 15-second next-scene groove plays when the game
-  starts. That groove is for the next scene ONLY, never for
-  solving. Buying a vowel plays a soft bell, then a
+  The Next Scene Groove was removed at Ashley's request
+  and does not play anywhere in the game. Buying a vowel plays a soft bell, then a
   cash-register cha-ching. A vowel costs $100; a consonant
   costs $250. Solving plays Sounds/Solve Music.mp3
   (23 seconds) when the Solve the Phrase dialog opens.
   Sounds/Puzzle.mp3 (1.6 seconds) plays when the puzzle
   is in play: once when Start Game puts the puzzle board
-  up, alongside the next-scene groove, as the cue that
-  the puzzle is up for play. It is not used for solving
-  (that is Solve Music) and not used for the next scene
-  (that is the Next Scene Groove). Spinning the wheel
+  up, as the cue that the puzzle is up for play. It is
+  not used for solving (that is Solve Music). Spinning the wheel
   plays Sounds/wheel.mp3 (6.49 seconds, the same length
   as the ~6.5 second spin) when Spin the Wheel is pressed;
   the generated tick sounds are kept only as a fallback
@@ -88,7 +85,13 @@ use. It follows the same NVDA-first design as spelling_test.py:
   says the hidden letters, so it never gives the answer away.
 
 How to play (classic rules, simplified for audio):
-- 1 to 3 players. A category and a phrase are chosen at the start.
+- 1 to 3 players. Start Game begins with a toss-up for $1,000:
+  letters appear one at a time, buzz in when you know it, type
+  the whole phrase. A correct toss-up wins $1,000 and that
+  player starts the main game. A wrong toss-up locks that
+  player out of the toss-up only.
+- Then a category and a phrase are chosen for the main game.
+  Pat reads the board out loud when you press Hear the Board.
 - On your turn you may: Spin the Wheel, Solve the Phrase, or
   Give Up (pass the turn).
 - A money spin adds dollars to your bank. After a money spin you may
@@ -682,7 +685,8 @@ THEME_SONG_FILE = "Theme Song 30 Seconds.mp3"
 # already in Sounds/.
 ANNOUNCER_FILE = "Announcer Opening.mp3"
 HOST_FILE = "Host Pat Sajak Welcome.mp3"
-NEXT_SCENE_FILE = "Next Scene Groove.mp3"
+# Next Scene Groove was removed at Ashley's request
+# 2026-11-30: it does not play anywhere in the game now.
 BUY_VOWEL_BELL_FILE = "Buy Vowel Bell.mp3"
 BUY_VOWEL_CHA_CHING_FILE = "Buy Vowel Cha Ching.mp3"
 CLAPPING_FILE = "Clapping.mp3"
@@ -696,6 +700,13 @@ PUZZLE_FILE = "Puzzle.mp3"
 # Spin sound: wheel.mp3 (6.49 sec) matches the ~6.5 second
 # spin, so it is the spin sound in on_spin.
 SPIN_WHEEL_FILE = "wheel.mp3"
+# Every other file sound in Sounds/, wired in below.
+# Next Scene Groove: removed at Ashley's request, not
+# played anywhere. The file stays in Sounds/.
+BANKRUPT_FILE = "Bankrupt.mp3"
+BELL_FILE = "Bell for right answer.mp3"
+WRONG_FILE = "Wrong Answer.mp3"
+END_CREDITS_FILE = "End Credits.mp3"
 # Sounds/Wheel2.mp3 is in Sounds/ but is NOT wired to
 # anything here. It looks like an alternate wheel sound;
 # no use for it is guessed, so it stays unused.
@@ -751,6 +762,9 @@ def play_startup_theme():
             print("Theme song: " + _THEME_ERROR, file=sys.stderr)
             return False
         pygame.mixer.music.load(theme_path)
+        # Theme at half volume, not full blast: the announcer
+        # has to speak over this music and be heard clearly.
+        pygame.mixer.music.set_volume(0.5)
         pygame.mixer.music.play(loops=0)
         return True
     except Exception as exc:
@@ -769,20 +783,20 @@ def play_startup_theme():
 # methods on WheelFrame below, because the pygame.mixer.Sound
 # objects must be kept alive in self._file_sounds while they play,
 # and the intro timing uses a wx.Timer so nothing blocks the
-# window. Timeline, from window open (theme starts at 0 seconds
-# on pygame.mixer.music, chant and theme start together):
-#   0.0 s  chant (3.41 s, ends ~3.4 s) -- chant first, alone,
-#          so it never drowns the announcer or Pat
-#   3.5 s  clapping, with the theme (7.52 s, ends ~11.0 s)
-#   5.5 s  announcer speaks over the theme (32.18 s, ends ~37.7 s);
-#          the clapping from 3.5 s is still going, so the
-#          clapping is heard while the announcer is talking
-#  30.0 s  clapping again, as the theme finishes (announcer
-#          is still talking, as in the original order)
-#  37.7 s  host Pat Sajak says welcome (65.75 s, ends ~103.5 s)
+# window. Timeline, from window open, as Ashley
+# asked 2026-11-30 ~19:32 EST: chant first, alone,
+# then theme, then clapping while the theme plays,
+# then the announcer while the theme and the
+# clapping are both playing, then Pat last:
+#   0.0 s  chant (3.41 s) -- chant first, alone
+#   4.0 s  theme song starts, 30 seconds
+#   6.0 s  clapping (7.52 s), while the theme plays
+#   8.0 s  announcer (32.18 s), while the theme
+#          and the clapping are both playing
+#  40.7 s  host Pat Sajak says welcome (65.75 s), alone
 # After that the game waits: it never auto-starts, and Start Game
-# is still pressed by hand. The next-scene groove plays ONLY in
-# on_start_game (next scene), never for solving. Solve Music
+# is still pressed by hand. The Next Scene Groove was removed
+# and plays nowhere. Solve Music
 # plays when the Solve the Phrase dialog opens. The buy-a-vowel
 # bell then cha-ching plays in _on_buy_letter for a vowel.
 # If a file sound fails, _play_file_sound writes the reason to
@@ -790,18 +804,32 @@ def play_startup_theme():
 # Delays in INTRO_STEPS are the wait after the previous step.
 # ---------------------------------------------------------------------------
 
+# Intro in Wheel of Fortune order, as Ashley
+# asked 2026-11-30 ~19:32 EST: chant first, then
+# theme, then clapping, then the announcer while
+# the theme song is playing and the clapping is
+# playing too, then Pat. This undoes the earlier
+# one-at-a-time version: clapping and the announcer
+# now overlap the theme on purpose. The theme is on
+# pygame.mixer.music and the other sounds are on
+# mixer.Sound channels, so they can play together.
 INTRO_STEPS = [
-    (0, CHANT_FILE),           # 0.0 s: chant first
-    (3500, CLAPPING_FILE),     # 3.5 s: clapping with the theme
-    (2000, ANNOUNCER_FILE),    # 5.5 s: announcer, clapping under him
-    (24500, CLAPPING_FILE),    # 30.0 s: clapping again, theme ends
-    (7700, HOST_FILE),         # 37.7 s: host Pat Sajak welcomes
+    (0, CHANT_FILE),           # chant first, alone, 3.41 s
+    (4000, THEME_SONG_FILE),   # theme next, 30.0 s
+    (2000, CLAPPING_FILE),     # clapping, 2 s into the theme
+    (2000, ANNOUNCER_FILE),    # announcer, while theme and clapping play
+    (32700, HOST_FILE),        # Pat last, after the announcer, 65.75 s
 ]
+# The first number in INTRO_STEPS is the wait after
+# the previous step, in ms.
 
 
 # ---------------------------------------------------------------------------
 # Game logic. No wx, no sound: pure state, driven by the GUI frame.
 # ---------------------------------------------------------------------------
+
+TOSSUP_PRIZE = 1000
+
 
 class WheelGame:
     def __init__(self):
@@ -818,15 +846,114 @@ class WheelGame:
         self.spins = 0
         self.letters_bought = 0
         self.solves_attempted = 0
+        # Toss-up: a short puzzle before the main game, like
+        # Wheel of Fortune. Letters are revealed one at a time,
+        # a player buzzes in and types the whole phrase. A
+        # correct toss-up wins $1,000 and that player starts
+        # the main game. A wrong toss-up locks that player out
+        # of this toss-up only.
+        self.tossup_active = False
+        self.tossup_category = ""
+        self.tossup_phrase = ""
+        self.tossup_revealed = []
+        self.tossup_out = set()
+        self.tossup_winner = None
+        self.tossup_buzzer = None
 
     def in_game(self):
         return bool(self.players)
 
     def start_game(self, names):
-        category = random.choice(list(CATEGORY_PHRASES))
-        phrase = random.choice(CATEGORY_PHRASES[category])
+        # Start Game now starts a toss-up first, then the
+        # main phrase. See start_tossup / start_main_phrase.
         self.players = [{"name": n, "bank": 0} for n in names]
         self.current = 0
+        self.spun = False
+        self.must_pass = False
+        self.game_over = False
+        self.winner = None
+        self.category = ""
+        self.phrase = ""
+        self.positions_revealed = []
+        self.letters_on_board = set()
+        self.spins = 0
+        self.letters_bought = 0
+        self.solves_attempted = 0
+        self.start_tossup()
+
+    def start_tossup(self):
+        """Pick a toss-up phrase and start the toss-up."""
+        category = random.choice(list(CATEGORY_PHRASES))
+        phrase = random.choice(CATEGORY_PHRASES[category])
+        self.tossup_category = category
+        self.tossup_phrase = phrase
+        self.tossup_revealed = [ch == " " for ch in phrase]
+        self.tossup_out = set()
+        self.tossup_winner = None
+        self.tossup_buzzer = None
+        self.tossup_active = True
+
+    def tossup_board(self):
+        """Toss-up phrase with hidden letters as underscores."""
+        words = []
+        current = []
+        for ch, rev in zip(self.tossup_phrase,
+                           self.tossup_revealed):
+            if ch == " ":
+                if current:
+                    words.append(" ".join(current))
+                    current = []
+            else:
+                current.append(ch if rev else "_")
+        if current:
+            words.append(" ".join(current))
+        return "   ".join(words)
+
+    def tossup_hidden_count(self):
+        return sum(1 for ch, rev in zip(self.tossup_phrase,
+                                        self.tossup_revealed)
+                   if ch != " " and not rev)
+
+    def reveal_next_tossup_letter(self):
+        """Reveal the next hidden toss-up letter, left to right.
+
+        Returns the letter, or None if every letter is shown.
+        """
+        if not self.tossup_active:
+            return None
+        for i, ch in enumerate(self.tossup_phrase):
+            if ch != " " and not self.tossup_revealed[i]:
+                self.tossup_revealed[i] = True
+                return ch
+        return None
+
+    def solve_tossup(self, text, player_index):
+        """Try a toss-up solve. Returns True on a win.
+
+        A correct solve wins $1,000 for that player, ends
+        the toss-up, and that player starts the main game.
+        A wrong solve locks that player out of this toss-up;
+        if every player is locked out, the toss-up ends
+        with no winner.
+        """
+        self.solves_attempted += 1
+        if normalize_phrase(text) == self.tossup_phrase:
+            self.tossup_winner = player_index
+            self.players[player_index]["bank"] += TOSSUP_PRIZE
+            self.tossup_active = False
+            return True
+        self.tossup_out.add(player_index)
+        if len(self.tossup_out) >= len(self.players):
+            self.tossup_active = False
+            self.tossup_winner = None
+        return False
+
+    def start_main_phrase(self):
+        """Pick the main phrase, after the toss-up ends."""
+        category = random.choice(list(CATEGORY_PHRASES))
+        phrase = random.choice(CATEGORY_PHRASES[category])
+        self.current = (self.tossup_winner
+                        if self.tossup_winner is not None else 0)
         self.spun = False
         self.must_pass = False
         self.game_over = False
@@ -837,7 +964,6 @@ class WheelGame:
         self.letters_on_board = set()
         self.spins = 0
         self.letters_bought = 0
-        self.solves_attempted = 0
 
     def hidden_counts(self):
         """Count hidden consonants and vowels in the phrase."""
@@ -1150,10 +1276,10 @@ On your turn:
 - When every letter is revealed, you can only Solve or Give Up.
 
 Sounds:
-- When the window opens: the chant first, then the theme song
-  for 30 seconds, then the announcer, with clapping while the
-  announcer is talking, then clapping again when the theme
-  finishes, then host Pat Sajak says welcome. The game waits
+- When the window opens: the chant first, then the theme song,
+  then clapping while the theme song is playing, then the
+  announcer while the theme song and the clapping are playing,
+  then host Pat Sajak says welcome. The game waits
   for you to press Start Game.
 - The 15-second next-scene groove plays when the game starts.
   It is for the next scene only, never for solving.
@@ -1218,6 +1344,7 @@ class WheelFrame(wx.Frame):
         # drop them while they play; delayed calls are kept in
         # _delayed_calls for the same reason.
         self._file_sounds = {}
+        self._file_channels = {}
         self._delayed_calls = []
         # Sound problems are recorded here and written to the
         # feedback area, so a missing/failed sound is never
@@ -1237,9 +1364,13 @@ class WheelFrame(wx.Frame):
         intro = wx.StaticText(
             panel,
             label="Welcome to Audio Wheel of Fortune. Choose the number "
-                  "of players and press Start Game. A category and a "
-                  "phrase are picked, and players take turns spinning, "
-                  "buying letters, and solving.",
+                  "of players and press Start Game. First comes a "
+                  "toss-up for $1,000: letters appear one at a time, "
+                  "buzz in when you know it. Then the main game: a "
+                  "category and a phrase are picked, and players take "
+                  "turns spinning, buying letters, and solving. Pat "
+                  "reads the board out loud when you press Hear the "
+                  "Board.",
         )
         intro.Wrap(680)
         intro.SetName("Welcome message")
@@ -1312,6 +1443,36 @@ class WheelFrame(wx.Frame):
         self.banks_label = wx.StaticText(panel, label="Banks: -")
         self.banks_label.SetName("All player banks")
         sizer.Add(self.banks_label, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+
+        # --- Toss-up buttons (used first, before the main game) ---
+        self.tossup_reveal_button = wx.Button(
+            panel, label="&Reveal Next Toss-Up Letter")
+        self.tossup_reveal_button.SetName("Reveal Next Toss-Up Letter")
+        self.tossup_reveal_button.SetToolTip(
+            "Reveal the next letter of the toss-up puzzle.")
+        self.tossup_reveal_button.Bind(
+            wx.EVT_BUTTON, self.on_reveal_tossup)
+        sizer.Add(self.tossup_reveal_button, 0, wx.ALL, 8)
+
+        self.tossup_buzz_button = wx.Button(
+            panel, label="Toss-Up &Buzz In to Solve ($1,000)")
+        self.tossup_buzz_button.SetName("Toss-Up Buzz In to Solve")
+        self.tossup_buzz_button.SetToolTip(
+            "Buzz in when you know the toss-up phrase, then "
+            "type the whole phrase. A correct toss-up wins "
+            "$1,000.")
+        self.tossup_buzz_button.Bind(wx.EVT_BUTTON, self.on_buzz_tossup)
+        sizer.Add(self.tossup_buzz_button, 0, wx.ALL, 8)
+
+        # --- Hear the board, in Pat's voice ---
+        self.hear_board_button = wx.Button(
+            panel, label="&Hear the Board (Pat)")
+        self.hear_board_button.SetName("Hear the Board")
+        self.hear_board_button.SetToolTip(
+            "Pat reads the board out loud: the category, the "
+            "revealed letters, and blanks for hidden letters.")
+        self.hear_board_button.Bind(wx.EVT_BUTTON, self.on_hear_board)
+        sizer.Add(self.hear_board_button, 0, wx.ALL, 8)
 
         # --- Action buttons (logical tab order) ---
         self.spin_button = wx.Button(panel, label="&Spin the Wheel")
@@ -1474,8 +1635,10 @@ class WheelFrame(wx.Frame):
                     continue
                 sound = pygame.mixer.Sound(path)
                 self._file_sounds[filename] = sound
-                if sound.play() is None:
+                channel = sound.play()
+                if channel is None:
                     raise RuntimeError("no free mixer channel")
+                self._file_channels[filename] = channel
                 return True
             except Exception as exc:
                 # Keep the real reason: do not overwrite it
@@ -1501,13 +1664,28 @@ class WheelFrame(wx.Frame):
             "did not play.")
         return False
 
-    def start_intro_sequence(self):
-        """Start the intro: chant, clapping, announcer, clapping, host.
+    def _stop_file_sound(self, filename):
+        """Stop one file sound if it is still playing."""
 
+        try:
+            channel = self._file_channels.get(filename)
+            if channel is not None and channel.get_busy():
+                channel.stop()
+        except Exception:
+            pass
+
+    def start_intro_sequence(self):
+        """Start the intro: chant, theme, clapping, announcer, Pat.
+
+        Chant first, alone, then theme, then clapping
+        while the theme plays, then the announcer while
+        the theme and the clapping play, then Pat last.
         Non-blocking: a one-shot wx.Timer steps through
-        INTRO_STEPS. Call once, after play_startup_theme(), from
-        main(). Does nothing if pygame is missing or if it has
-        already started. Never auto-starts the game.
+        INTRO_STEPS. Call once, from main(). Does nothing
+        if pygame is missing or if it has already started.
+        Never auto-starts the game. The theme is played
+        by the intro itself, as step 2, so main() must
+        NOT play it separately.
         """
         if self.intro_started or not SOUND_AVAILABLE:
             return
@@ -1522,7 +1700,31 @@ class WheelFrame(wx.Frame):
             self.intro_timer.Stop()
             return
         _delay, filename = INTRO_STEPS[self.intro_step]
-        self._play_file_sound(filename)
+        if filename == ANNOUNCER_FILE:
+            # Announcer must speak over the music well: duck
+            # the theme down to a quarter volume while he
+            # talks, so his voice is on top, not buried.
+            try:
+                pygame.mixer.music.set_volume(0.25)
+            except Exception:
+                pass
+        if filename == HOST_FILE:
+            # Pat comes after the announcer: bring the music
+            # back up a little (the theme is nearly done
+            # by now, so this is harmless if it already ended).
+            try:
+                pygame.mixer.music.set_volume(0.5)
+            except Exception:
+                pass
+        if filename == THEME_SONG_FILE:
+            # Theme plays on the music stream, not a Sound
+            # channel, so it is played here, not by
+            # _play_file_sound. If it fails, the reason is
+            # in the feedback area, and the intro moves on.
+            if not play_startup_theme():
+                self.append_feedback("Theme song: " + _THEME_ERROR)
+        else:
+            self._play_file_sound(filename)
         self.intro_step += 1
         if self.intro_step < len(INTRO_STEPS):
             next_delay = INTRO_STEPS[self.intro_step][0]
@@ -1583,6 +1785,13 @@ class WheelFrame(wx.Frame):
             else:
                 b.Disable()
 
+    def _set_tossup_enabled(self, enabled):
+        for b in (self.tossup_reveal_button, self.tossup_buzz_button):
+            if enabled:
+                b.Enable()
+            else:
+                b.Disable()
+
     def update_all(self):
         """Refresh every label and button state from the game state."""
         g = self.game
@@ -1593,10 +1802,36 @@ class WheelFrame(wx.Frame):
             self.letters_label.SetLabel("Letters still hidden: -")
             self.banks_label.SetLabel("Banks: -")
             self._set_actions_enabled(False)
+            self._set_tossup_enabled(False)
+            self.hear_board_button.Disable()
             self.new_game_button.Disable()
             self.save_button.Disable()
             return
 
+        # Toss-up first: show the toss-up board, not the main
+        # board, and only the toss-up buttons (plus Hear the
+        # Board, in Pat's voice) are live.
+        if g.tossup_active:
+            self.category_label.SetLabel(
+                "Toss-Up! Category: " + g.tossup_category)
+            self.phrase_label.SetLabel(g.tossup_board())
+            self.turn_label.SetLabel(
+                "Toss-Up! $1,000. Reveal a letter, then buzz "
+                "in when you know it.")
+            hidden = g.tossup_hidden_count()
+            self.letters_label.SetLabel(
+                f"Toss-up letters still hidden: {hidden}")
+            self.banks_label.SetLabel(
+                "Banks: " + "   ".join(
+                    f"{p['name']}: ${p['bank']}" for p in g.players))
+            self._set_actions_enabled(False)
+            self._set_tossup_enabled(True)
+            self.hear_board_button.Enable()
+            self.new_game_button.Disable()
+            self.save_button.Enable()
+            return
+
+        self.hear_board_button.Enable()
         cur = g.players[g.current]
         c, v = g.hidden_counts()
         self.category_label.SetLabel("Category: " + g.category)
@@ -1611,6 +1846,7 @@ class WheelFrame(wx.Frame):
 
         self.new_game_button.Disable()
         self.save_button.Enable()
+        self._set_tossup_enabled(False)
         if self.spinning:
             # While the wheel is spinning nothing may be pressed.
             self._set_actions_enabled(False)
@@ -1646,20 +1882,73 @@ class WheelFrame(wx.Frame):
         dlg.Destroy()
         return letter
 
-    def _ask_phrase(self):
+    def _ask_phrase(self, tossup=False):
         # Pat presents the board in the dialog: category and the
         # board as it stands (revealed letters, underscores for
         # hidden letters). The hidden answer is never passed in.
+        # For a toss-up, Pat presents the toss-up board instead.
+        if tossup:
+            category = self.game.tossup_category
+            board_display = self.game.tossup_board()
+            board_speech = describe_board(
+                category, self.game.tossup_phrase,
+                self.game.tossup_revealed)
+        else:
+            category = self.game.category
+            board_display = self.phrase_display()
+            board_speech = describe_board(
+                category, self.game.phrase,
+                self.game.positions_revealed)
         dlg = SolveDialog(
             self,
-            category=self.game.category,
-            board_display=self.phrase_display(),
-            board_speech=describe_board(
-                self.game.category, self.game.phrase,
-                self.game.positions_revealed))
+            category=category,
+            board_display=board_display,
+            board_speech=board_speech)
         text = dlg.open()
         dlg.Destroy()
         return text
+
+    def _current_board_speech(self):
+        """Speech text for the board Pat reads out loud."""
+        if self.game.tossup_active:
+            return describe_board(
+                self.game.tossup_category, self.game.tossup_phrase,
+                self.game.tossup_revealed)
+        if not self.game.in_game() or not self.game.phrase:
+            return ""
+        return describe_board(
+            self.game.category, self.game.phrase,
+            self.game.positions_revealed)
+
+    def on_hear_board(self, event):
+        """Pat reads the board out loud, on the main window.
+
+        Tries Pat Sajak's Fish Audio voice first, then the
+        Windows voice, then NVDA reading the board text.
+        Works for the toss-up board and for the main board.
+        """
+        speech = self._current_board_speech()
+        if not speech:
+            self.append_feedback(
+                "There is no board to read yet. "
+                "Press Start Game first.")
+            return
+        started, reason = speak_text_pat(
+            speech,
+            on_failed=lambda r: wx.CallAfter(
+                self._hear_board_fallback_main, r))
+        if started:
+            self.append_feedback("Pat is reading the board.")
+            return
+        self._hear_board_fallback_main(reason)
+
+    def _hear_board_fallback_main(self, reason):
+        if reason:
+            self.append_feedback(
+                "Pat could not read the board: " + reason +
+                " Using the Windows voice instead.")
+        if not speak_text_windows(self._current_board_speech()):
+            self.phrase_label.SetFocus()
 
     # ---------- setup / game flow ----------
 
@@ -1680,27 +1969,105 @@ class WheelFrame(wx.Frame):
 
         self.spin_timer.Stop()
         self.spinning = False
+        # Start Game starts a toss-up first ($1,000), then
+        # the main game. The main phrase is picked only
+        # after the toss-up ends.
         self.game.start_game(names)
-        # Next scene: the approved 15-second nice groove plays
-        # when the game starts (a new scene/category begins).
-        # It is for the next scene ONLY, never for solving.
-        self._play_file_sound(NEXT_SCENE_FILE)
-        # Puzzle is in play now: the puzzle board is up, so play
-        # the puzzle sound once, as the cue that the puzzle is
-        # up for play. Distinct from the next-scene groove above
-        # and from Solve Music (solving only).
-        self._play_file_sound(PUZZLE_FILE)
         self._set_setup_enabled(False)
         plural = "s" if count > 1 else ""
-        first = self.game.players[0]
         self.set_feedback(
-            f"Game started! {count} player{plural}.\n"
-            f"Category: {self.game.category}.\n"
+            f"Toss-Up! {count} player{plural}, $1,000.\n"
+            f"Category: {self.game.tossup_category}.\n"
+            f"Board: {self.game.tossup_board()}\n"
+            "Press Reveal Next Toss-Up Letter to show a letter, "
+            "then Buzz In to Solve when you know it. "
+            "Pat can read the board if you press Hear the Board."
+        )
+        self.update_all()
+        self.tossup_reveal_button.SetFocus()
+
+    def _start_main_after_tossup(self):
+        """Pick the main phrase and start the main game."""
+        self.game.start_main_phrase()
+        self._play_file_sound(PUZZLE_FILE)
+        first = self.game.players[self.game.current]
+        self.set_feedback(
+            f"Main game! Category: {self.game.category}.\n"
+            f"Board: {self.phrase_display()}\n"
             f"It is {first['name']}'s turn. "
             "You can: Spin the Wheel, Solve the Phrase, or Give Up."
         )
         self.update_all()
         self.spin_button.SetFocus()
+
+    def on_reveal_tossup(self, event):
+        if not self.game.tossup_active:
+            return
+        letter = self.game.reveal_next_tossup_letter()
+        if letter is None:
+            self.append_feedback(
+                "Every toss-up letter is shown now. "
+                "Buzz in when you know it.")
+            self.tossup_buzz_button.SetFocus()
+        else:
+            self.sound.play("ding")
+            self.append_feedback(
+                f"Toss-up letter revealed: {letter}. "
+                f"Board: {self.game.tossup_board()}")
+        self.update_all()
+        self.tossup_reveal_button.SetFocus()
+
+    def on_buzz_tossup(self, event):
+        g = self.game
+        if not g.tossup_active:
+            return
+        # Who buzzed? One player: that player. More than
+        # one: pick the player from a native list, so NVDA
+        # can read it.
+        if len(g.players) == 1:
+            buzzer = 0
+        else:
+            names = [p["name"] for p in g.players]
+            dlg = wx.SingleChoiceDialog(
+                self, "Who buzzed in?", "Toss-Up Buzz In",
+                names)
+            dlg.SetName("Who buzzed in")
+            if dlg.ShowModal() != wx.ID_OK:
+                dlg.Destroy()
+                return
+            buzzer = dlg.GetSelection()
+            dlg.Destroy()
+        if buzzer in g.tossup_out:
+            self.append_feedback(
+                f"{g.players[buzzer]['name']} already tried this "
+                "toss-up and is out. Another player can buzz in.")
+            return
+        self._play_file_sound(SOLVE_MUSIC_FILE)
+        text = self._ask_phrase(tossup=True)
+        if text is None:
+            return  # cancelled
+        if g.solve_tossup(text, buzzer):
+            winner = g.players[buzzer]
+            self.sound.play("win")
+            self.append_feedback(
+                f"Toss-Up solved! {winner['name']} wins $1,000 "
+                f"and now has ${winner['bank']}. "
+                f"The toss-up was: {g.tossup_phrase}")
+            self._start_main_after_tossup()
+        else:
+            if g.tossup_active:
+                self.append_feedback(
+                    f"Sorry, that is not the toss-up. "
+                    f"{g.players[buzzer]['name']} is out of this "
+                    "toss-up. Reveal another letter or buzz in.")
+                self.update_all()
+                self.tossup_reveal_button.SetFocus()
+            else:
+                self.append_feedback(
+                    "No one solved the toss-up. "
+                    f"It was: {g.tossup_phrase}. "
+                    "Starting the main game.")
+                self._start_main_after_tossup()
 
     def on_spin(self, event):
         if self.spinning:
@@ -1717,6 +2084,8 @@ class WheelFrame(wx.Frame):
         else:
             # No sound: a short, quiet spin instead.
             self.spin_total_ticks = 12
+        # The Next Scene Groove was removed, so there is
+        # nothing to stop here. A spin plays only wheel.mp3.
         # Spin the wheel sound: wheel.mp3 is 6.49 seconds, the
         # same length as the ~6.5 second spin, so it is the spin
         # sound. If it starts, the generated ticks are not
@@ -1774,7 +2143,8 @@ class WheelFrame(wx.Frame):
                     )
                 self.spin_button.SetFocus()
         else:
-            self.sound.play("bankrupt")
+            if not self._play_file_sound(BANKRUPT_FILE):
+                self.sound.play("bankrupt")
             self.append_feedback(
                 f"{value}! {player['name']}'s bank is now $0. "
                 "The turn must pass.\n"
@@ -1833,14 +2203,16 @@ class WheelFrame(wx.Frame):
             focus_button = self.buy_v_button
 
         if count > 0:
-            self.sound.play("ding")
+            if not self._play_file_sound(BELL_FILE):
+                self.sound.play("ding")
             plural = "s" if count > 1 else ""
             self.append_feedback(
                 f"{letter}: {count} {letter}{plural} revealed. "
                 f"{player['name']} now has ${player['bank']}."
             )
         else:
-            self.sound.play("boop")
+            if not self._play_file_sound(WRONG_FILE):
+                self.sound.play("boop")
             self.append_feedback(
                 f"{letter}: sorry, there is no {letter} in the phrase. "
                 f"You spent ${cost}. {player['name']} now has "
@@ -1854,15 +2226,18 @@ class WheelFrame(wx.Frame):
         if g.state() == "over":
             return
         # Solving music: Solve Music plays when the Solve the
-        # Phrase dialog opens. This is NOT the Next Scene
-        # Groove -- that groove is for the next scene only
-        # (on_start_game) and is never played for solving.
+        # Phrase dialog opens. The Next Scene Groove was
+        # removed and is never played for solving.
         self._play_file_sound(SOLVE_MUSIC_FILE)
         text = self._ask_phrase()
         if text is None:
             return  # cancelled
         if g.attempt_solve(text):
             self.sound.play("win")
+            # End of the round: the phrase is solved. The
+            # Next Scene Groove was removed at Ashley's
+            # request, so End Credits plays now, directly.
+            self._play_file_sound(END_CREDITS_FILE)
             winner = g.players[g.winner]
             self.append_feedback(
                 f"SOLVED! {winner['name']} wins the game with "
@@ -1874,7 +2249,8 @@ class WheelFrame(wx.Frame):
             self.update_all()
             self.new_game_button.SetFocus()
         else:
-            self.sound.play("boop")
+            if not self._play_file_sound(WRONG_FILE):
+                self.sound.play("boop")
             player = g.players[g.current]
             self.append_feedback(
                 "Sorry, that is not the phrase. The turn passes. "
@@ -1993,10 +2369,9 @@ def main():
     app = wx.App(False)
     frame = WheelFrame()
     frame.Show(True)
-    if not play_startup_theme():
-        # Theme failure is visible in the feedback area, not
-        # silent: _THEME_ERROR holds the reason.
-        frame.append_feedback("Theme song: " + _THEME_ERROR)
+    # Do NOT play the theme here. The intro plays it as
+    # step 2, after the chant, so the chant is heard
+    # first and the theme does not drown the announcer.
     frame.start_intro_sequence()
     app.MainLoop()
 
